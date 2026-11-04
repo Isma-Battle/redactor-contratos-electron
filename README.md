@@ -24,10 +24,17 @@ inmuebles que administra el despacho:
 
 - **Resumen**: ocupación, alquiler mensual de los contratos activos y contratos
   vencidos o que vencen en los próximos 30 días.
-- **Edificios**: nombre, dirección y propietario (arrendador).
+- **Edificios**: nombre, dirección y propietario (arrendador). Cada edificio se ve como un
+  mapa por pisos: cada apartamento en verde (al día), amarillo (la cuota del mes aún no
+  vence), rojo (atrasado, con lo que debe) o gris (disponible), con una etiqueta si el
+  contrato está por vencer. Arriba, lo cobrado en el mes frente a lo esperado y la deuda vencida.
 - **Apartamentos**: unidades de cada edificio, con su estado (disponible/ocupado)
   y el inquilino actual.
-- **Inquilinos**: datos personales y una ficha con todos sus contratos.
+- **Inquilinos**: datos personales y una ficha con todos sus contratos. La ficha muestra el
+  **historial de pago**: cuántas cuotas pagó a tiempo (dentro de los días de gracia), el atraso
+  promedio y el peor, los meses seguidos a tiempo, una barra por cuota (a tiempo, tarde o sin
+  pagar) y una calificación (excelente, buen pagador, irregular o mal pagador) para decidir una
+  renovación o el depósito.
 - **Contratos**: unen un inquilino con un apartamento durante un periodo. Un
   apartamento solo puede tener un contrato activo; al finalizarlo queda libre y
   el contrato se conserva en el historial.
@@ -105,9 +112,25 @@ Didit devuelve el nombre, se usa para completar el formulario. La clave se guard
 equipo (solo la usa el proceso principal) y cada cédula verificada se recuerda para no gastar
 otra consulta. La cédula solo se envía a Didit al pulsar el botón.
 
-**Casos de cobro y desalojo** (menú Legal → Casos): desde un contrato con atraso, "Abrir caso de
-cobro…" crea un caso con la deuda de ese momento. Cada caso avanza por etapas (intimación de pago,
-demanda, audiencias, sentencia y ejecución); al pasar de etapa se anota el detalle en el historial y
+**Clientes** (menú Legal → Clientes): personas o empresas que no son inquilinos (herencias,
+transferencias, cheques, intrusos...), con sus datos (sexo o empresa y representante, para los
+documentos), sus casos y un expediente de archivos como el de los inquilinos.
+
+**Contrato de servicios y honorarios**: cada caso tiene su propio contrato con el cliente (o con el
+propietario, si el caso viene de un contrato de alquiler). En la ficha del caso, "Redactar contrato" abre el
+selector de modelos y la barra del redactor, igual que con los contratos de alquiler: "Guardar en el contrato"
+guarda el documento y su PDF en el expediente, y luego se sube la versión firmada. Los honorarios pueden ser
+fijos, cuota litis (% de lo obtenido) o iguala mensual; cada pago genera un recibo numerado y muestra el saldo
+pendiente (también en la lista de Clientes y en la hoja "Honorarios" del Excel).
+
+**Casos** (menú Legal → Casos): al abrir un caso se elige el proceso, y cada uno trae sus etapas, sus
+requisitos y sus resultados. De un contrato: cobro de alquileres y desalojo, desahucio (Control de
+Alquileres), resiliación por incumplimiento, embargo conservatorio (art. 819 CPC) y retiro del depósito
+del Banco Agrícola. De un contrato o de un cliente: cobro de pesos, cheque sin fondos (Ley 2859) y
+daños y perjuicios. De un cliente: desalojo de intrusos ante el Abogado del Estado, violación de
+propiedad (Ley 5869), lanzamiento de lugares, transferencia inmobiliaria, determinación de herederos y
+partición, deslinde y actos notariales. Las etapas son orientativas. Desde un contrato, "Abrir caso…"
+crea el caso con la deuda de ese momento. Cada caso avanza por las etapas de su proceso; al pasar de etapa se anota el detalle en el historial y
 se puede agendar la próxima fecha. Guarda tribunal, número de expediente y alguacil, y una lista de
 requisitos que se marcan al reunirlos (contrato, certificación del depósito en el Banco Agrícola,
 estado de cuenta, poder, intimación...); la lista es editable. "Redactar acto" abre un modelo del
@@ -117,8 +140,27 @@ se guarda como .doc aparte, sin reemplazar el documento del contrato. Al cerrar 
 resultado (pago, acuerdo, desalojo...) y, si se quiere, se finaliza el contrato. Los montos en letras
 siguen el formato de los actos: "VEINTICINCO MIL PESOS DOMINICANOS CON 00/100 (RD$ 25,000.00)".
 
+**Visados y trámites para viajar** (Casos → Nuevo caso): visa de turista o negocios (B1/B2), de estudiante
+(F-1) y residencia por petición familiar de Estados Unidos; pasaporte dominicano, apostilla y legalización
+(MIREX), permiso de salida de menores (Ley 136-03) y certificado de no antecedentes penales. Además de las
+etapas, la ficha del caso guía al abogado: "Qué hacer ahora" con los pasos de la etapa actual, un "?" en
+cada requisito que explica cómo y dónde se consigue en la República Dominicana, y la guía completa (resumen,
+consejos, modelos del Redactor y enlaces oficiales). Guarda la persona que viaja, el destino, las fechas y el
+pasaporte: avisa si el pasaporte vence menos de 6 meses después del viaje, y el viaje y el vencimiento del
+pasaporte aparecen solos en la Agenda. "Redactar documento" ofrece primero los modelos recomendados del
+paquete "Viajes y visados" (autorización de viaje de menor, declaración jurada de patrocinio, certificación
+laboral y poder especial), que se rellenan con los datos del caso. Las guías están en
+`renderer/guias-visado.js`; son orientativas (los requisitos y tarifas los fija cada consulado o institución)
+y conviene revisarlas y actualizar la fecha de revisión cuando cambien.
+
 **Agenda** (menú Legal → Agenda): calendario mensual con audiencias, plazos, citas y tareas, más los
-vencimientos de contratos, que aparecen solos. La lista de la derecha agrupa lo pendiente (atrasado,
+vencimientos de contratos, que aparecen solos, y los días feriados.
+**Calculadora de plazos**: al crear un evento o pasar un caso de etapa se puede calcular la fecha:
+octava franca, apelación (un mes franco), días francos, calendario o hábiles, o meses. Los francos no
+cuentan el día de la notificación ni el del vencimiento y suman un día cada 30 km de distancia
+(art. 1033 CPC); si el último día cae sábado, domingo o feriado pasa al siguiente día hábil. Los
+feriados siguen la Ley 139-97 (los movibles pasan al lunes) e incluyen Viernes Santo y Corpus
+Christi. Si un decreto cambia un feriado, hay que ajustar la fecha a mano. La lista de la derecha agrupa lo pendiente (atrasado,
 hoy, próximos 7 días y 30 días) y cada evento se marca como hecho. El Resumen avisa de lo de los
 próximos 3 días, el menú cuenta lo pendiente de hoy o atrasado, y al abrir la aplicación se muestra un
 aviso de Windows una vez al día si hay algo pendiente.
@@ -165,7 +207,9 @@ espacio para las firmas.
 y en Configuración se puede elegir que los recibos y estados de cuenta se guarden siempre como
 PDF (por defecto en `<carpeta de trabajo>\PDF`) en lugar de abrirse en el navegador.
 
-**Reportes**: morosidad por antigüedad (1–30, 31–60, 61–90 y más de 90 días),
+**Reportes**: **proyección de cobros** de este mes y los dos siguientes (cuotas esperadas con los
+aumentos pendientes, lo ya cobrado este mes, la comisión del abogado que generarían, los contratos
+que terminan y los apartamentos vacíos con su renta de referencia), morosidad por antigüedad (1–30, 31–60, 61–90 y más de 90 días),
 depósitos en custodia y **exportación a Excel** (`.xlsx`, una hoja por tema, incluidos casos y agenda) para el
 contador.
 
@@ -182,7 +226,7 @@ modelos que versiones anteriores guardaban dentro de la app se mueven solos a
 `Modelos` la primera vez que hay una carpeta elegida.
 
 **Espacio de trabajo del redactor**: ocupa toda la altura de la ventana. El panel
-lateral (se puede ocultar) tiene tres pestañas: Documentos, Modelos y Campos. En
+lateral (se puede ocultar) tiene cuatro pestañas: Documentos, Modelos, Campos y Cláusulas. En
 Campos, los campos repetidos se agrupan (×N); al editar uno se puede aplicar el
 valor a todos los del mismo nombre, y los que faltan por completar se marcan. La
 documento se ve **como en Word: hojas separadas** del tamaño real del papel (Carta,
@@ -197,6 +241,41 @@ párrafos (ninguno, pequeño, normal, amplio) y "Quitar líneas vacías" (renglo
 blanco y saltos dobles), para lo seleccionado o todo el documento. Atajos: Ctrl+S
 guarda el `.doc`, Ctrl+P imprime, y Ctrl+1 / Ctrl+5 / Ctrl+2 ponen interlineado
 sencillo, 1,5 o doble.
+
+**Imprimir**: abre el documento en el navegador con el diálogo de impresión ya abierto
+(papel y márgenes configurados).
+
+**Word**: "Abrir…" abre documentos de Word (`.docx`), `.doc` guardados con este programa,
+`.html` y `.txt` (los `.docx` de la carpeta de trabajo también se abren desde la
+biblioteca). Se conservan títulos, negrita/cursiva/subrayado, fuente, tamaño y color,
+alineación, sangrías, espaciado, listas, tablas (con celdas combinadas), imágenes y saltos
+de página. El botón "Word" guarda el documento como `.docx` con el mismo papel y
+márgenes. Un `.doc` del formato antiguo de Word (97-2003) hay que guardarlo antes como
+`.docx`. En Documentos, cada documento muestra su última versión y un botón con el
+número de versiones para ver y abrir las anteriores.
+
+**Rellenar campos, fichas y cláusulas**: en la pestaña Campos, "Rellenar…" muestra
+todos los campos del documento en un formulario, agrupados por persona o cosa ("... del
+comprador", "... del vehículo"). Los campos "X en letras" y "X en mayúsculas" se
+calculan solos a partir de "X" (montos: "CIEN MIL PESOS DOMINICANOS (RD$100,000.00)";
+cantidades: "DOCE (12)"; fechas: "a los dos (2) días del mes de..."), y si el documento
+solo tiene "X en letras" el formulario pide "X" igualmente. Cada grupo se puede guardar
+como **ficha** (`<carpeta>/Fichas/*.json`) para rellenar con ella otros documentos;
+también se ofrecen los datos del último documento rellenado. La pestaña **Cláusulas**
+guarda el texto seleccionado (con sus campos y formato) en `<carpeta>/Cláusulas` para
+insertarlo donde esté el cursor. **Buscar y reemplazar**: Ctrl+F / Ctrl+H o la lupa de
+la barra de formato.
+
+**Ortografía**: el redactor subraya en rojo las palabras mal escritas (español). Con clic
+derecho sobre la palabra salen las correcciones y "Añadir al diccionario" (para apellidos
+o términos legales). En ese mismo menú, "Revisar ortografía" lo desactiva o lo vuelve a
+activar. El subrayado no sale al imprimir ni en el PDF.
+
+**Modelos de ejemplo**: en la pestaña Modelos, "+ Modelos de ejemplo…" agrega paquetes de
+modelos a la carpeta Modelos. "Venta de motores" trae: contrato de venta al contado,
+contrato de venta a plazos con reserva de propiedad y fiador solidario, pagaré, recibo de
+pago, carta de saldo y acto de venta para el traspaso (con legalización de firmas). Los
+modelos con nombre "Categoría - Nombre" se agrupan por categoría.
 
 **Documento del contrato**: desde un contrato, "Redactar" abre el redactor con un
 modelo guardado y rellena solos los campos cuyo nombre coincide con un dato del
@@ -230,6 +309,23 @@ firmado durante 12 horas.
   La privada va como secreto `LICENSE_SIGNING_KEY` del Worker y no se sube a git.
 - **Orden al publicar:** primero el Worker nuevo; después la app. La app nueva rechaza
   respuestas sin firma.
+
+**Usuarios y permisos por secciones** (Configuración → Usuarios y permisos). El token firmado
+lleva también las secciones que puede ver cada clave y su rol; lo que no está permitido
+desaparece del menú, de la búsqueda (Ctrl+K) y de la ayuda.
+
+- **Vendedor** (tu clave): ve todas las claves, crea claves nuevas (`RH-XXXX-XXXX-XXXX`), elige
+  sus secciones y puede hacer a un cliente **administrador**, con un máximo de usuarios.
+- **Administrador** (p. ej. el dueño de un despacho): crea las claves de sus empleados, hasta su
+  máximo, y elige qué secciones ve cada uno, solo entre las que él tiene. Lo que se le quita a un
+  administrador se les quita también a sus empleados, y si se suspende, tampoco abren ellos.
+- Desde la lista: copiar la clave, cambiar sus permisos, **liberar equipo** (para activarla en otra
+  computadora) y **suspender** o reactivar.
+- Los cambios se aplican la próxima vez que esa persona abre el programa (KV puede tardar hasta un
+  minuto en propagarlos). Cada computadora sigue con sus propios datos.
+- **Primera vez:** publica el Worker nuevo y crea a mano en KV tu clave con el valor
+  `{"rol":"vendedor"}`; actívala en tu programa y las demás ya se crean desde Configuración.
+  Una licencia con secciones limitadas pide actualizar a quien tenga una versión anterior.
 
 Las herramientas de desarrollo (Ctrl+Shift+I) solo se abren sin empaquetar.
 

@@ -34,6 +34,7 @@
       "main.js",
       "licencia-publica.pem",
       "xlsx-writer.js",
+      "docx-zip.js",
       "preload.js",
       "preview-preload.js",
       "renderer/**/*"

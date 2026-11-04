@@ -50,7 +50,7 @@
     { id:'cobros', titulo:'Cobros', vista:'cobros', pasos:[
       { sel:'#cobrosMes', titulo:'Mes', texto:'Elige el mes que quieres revisar.' },
       { sel:'#cobrosCuotas', titulo:'Cuotas', texto:'Lo que debe cada inquilino este mes. Registra el pago y emite el recibo.' },
-      { sel:'#btnLote', titulo:'Recordatorios', texto:'"Enviar a todos": los correos salen solos y los WhatsApp se abren uno tras otro (Enter para el siguiente).' },
+      { sel:'#btnLote', titulo:'Envío rápido', texto:'Recordatorios a los atrasados o avisos a todos, con tu plantilla. Los correos salen solos y los WhatsApp se abren uno tras otro: Enter el siguiente, S saltar.' },
       { sel:'#cobrosPagos', titulo:'Pagos', texto:'Lo cobrado en el mes, con su recibo.' }
     ]},
     { id:'gastos', titulo:'Gastos', vista:'gastos', pasos:[
@@ -72,9 +72,14 @@
       { sel:'#repDepositos', titulo:'Depósitos', texto:'Depósitos que tienes en custodia.' },
       { sel:'#repAnio', titulo:'Excel', texto:'Exporta todo a un libro .xlsx para el contador.' }
     ]},
+    { id:'clientes', titulo:'Clientes', vista:'clientes', pasos:[
+      { sel:'[data-view="clientes"] [data-new="cliente"]', titulo:'Nuevo cliente', texto:'Personas o empresas que no son inquilinos: herencias, transferencias, cheques, intrusos...' },
+      { sel:'#tableClientes', titulo:'Sus casos', texto:'Abre un caso para el cliente y guarda sus documentos en su expediente.' }
+    ]},
     { id:'casos', titulo:'Casos', vista:'casos', pasos:[
-      { sel:'[data-view="casos"] [data-new="caso"]', titulo:'Nuevo caso', texto:'Cobro o desalojo, con etapas, requisitos y actos.' },
-      { sel:'#tableCasos', titulo:'Casos', texto:'El avance de cada proceso.' }
+      { sel:'[data-view="casos"] [data-new="caso"]', titulo:'Nuevo caso', texto:'Elige el proceso: desalojo, desahucio, embargo, cobro de pesos, cheque sin fondos, transferencia, herencia... Cada uno trae sus etapas y requisitos.' },
+      { sel:'#filterCasosTipo', titulo:'Por proceso', texto:'Filtra la lista por tipo de proceso.' },
+      { sel:'#tableCasos', titulo:'Casos', texto:'El avance de cada proceso y su próxima fecha. En la ficha del caso: el contrato de servicios con el cliente, los honorarios y sus recibos.' }
     ]},
     { id:'agenda', titulo:'Agenda', vista:'agenda', pasos:[
       { sel:'[data-view="agenda"] [data-new="evento"]', titulo:'Nuevo evento', texto:'Audiencias, plazos, citas o tareas. Te avisa al abrir la app.' },
@@ -82,11 +87,11 @@
     ]},
     { id:'redactor', titulo:'Redactor', vista:'redactor', pasos:[
       { sel:'#rdDesk', titulo:'La hoja', texto:'Escribe, pega un contrato o parte de un modelo. Se ve como se imprime.' },
-      { sel:'#rdSide', titulo:'Biblioteca', texto:'Tus documentos, modelos y los campos del documento abierto.' },
-      { sel:'#editorFormatbar', titulo:'Formato', texto:'Estilos, fuente, alineación, interlineado y salto de página.' },
-      { sel:'#btnInsertField', titulo:'Campos', texto:'Huecos como "Nombre del inquilino" que se rellenan solos con los datos del contrato.' },
+      { sel:'#rdSide', titulo:'Biblioteca', texto:'Tus documentos (con sus versiones), modelos, campos y cláusulas guardadas. En Modelos hay modelos de ejemplo.' },
+      { sel:'#editorFormatbar', titulo:'Formato', texto:'Estilos, fuente, alineación, interlineado, salto de página y buscar y reemplazar (Ctrl+F).' },
+      { sel:'#btnInsertField', titulo:'Campos', texto:'Huecos como "Nombre del inquilino" que se rellenan solos. En la pestaña Campos, "Rellenar…" los completa en un formulario y guarda fichas para otros documentos.' },
       { sel:'#paperSizeSelect', alto:'.editor-footer', titulo:'Papel y márgenes', texto:'Tamaño, márgenes, orientación y zoom de la hoja.' },
-      { sel:'#btnSaveNow', titulo:'Guardar', texto:'Guarda un .doc en tu carpeta (Ctrl+S). Al lado: PDF e Imprimir (Ctrl+P).' }
+      { sel:'#btnSaveNow', titulo:'Guardar', texto:'Guarda un .doc en tu carpeta (Ctrl+S). Al lado: Word, PDF e Imprimir (Ctrl+P). "Abrir…" abre documentos de Word.' }
     ]}
   ];
 
@@ -141,10 +146,12 @@
 
   // Con la licencia "solo redactor" no se recorre la gestión.
   function soloRedactor(){ return document.body.dataset.plan === 'redactor'; }
-  function disponibles(){ return soloRedactor() ? SECCIONES.filter(s => s.id === 'general' || s.id === 'redactor') : SECCIONES; }
+  // Y solo las secciones que permite la licencia.
+  function permitida(v){ return !v || !window.rcVistaPermitida || window.rcVistaPermitida(v); }
+  function disponibles(){ return (soloRedactor() ? SECCIONES.filter(s => s.id === 'general' || s.id === 'redactor') : SECCIONES).filter(s => permitida(s.vista)); }
 
   function aplanar(secciones){
-    return secciones.flatMap(s => s.pasos.filter(p => !(p.soloCompleto && soloRedactor())).map(p => Object.assign({ vista: s.vista, seccion: s.titulo }, p)));
+    return secciones.flatMap(s => s.pasos.filter(p => !(p.soloCompleto && soloRedactor()) && permitida(p.vista || s.vista)).map(p => Object.assign({ vista: s.vista, seccion: s.titulo }, p)));
   }
 
   function empezar(secciones){

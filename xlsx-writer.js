@@ -194,4 +194,4 @@ function buildXlsx(sheets) {
   return zipStore(files);
 }
 
-module.exports = { buildXlsx };
+module.exports = { buildXlsx, zipStore };

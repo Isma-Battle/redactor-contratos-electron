@@ -75,7 +75,9 @@ const tokensLicencia = {
   redactor: firmarLicencia({ k: 'CLAVE-RED', d: 'equipo-prueba', p: 'redactor', t: Date.now() }),
   completo: firmarLicencia({ k: 'CLAVE-COMP', d: 'equipo-prueba', p: 'completo', t: Date.now() }),
   viejo: firmarLicencia({ k: 'CLAVE-RED', d: 'equipo-prueba', p: 'redactor', t: Date.now() - 13 * 3600 * 1000 }),
-  ajeno: firmarLicencia({ k: 'CLAVE-RED', d: 'otro-equipo', p: 'completo', t: Date.now() })
+  ajeno: firmarLicencia({ k: 'CLAVE-RED', d: 'otro-equipo', p: 'completo', t: Date.now() }),
+  limitado: firmarLicencia({ k: 'CLAVE-LIM', d: 'equipo-prueba', p: 'completo', t: Date.now(), m: ['casos', 'agenda', 'redactor', 'configuracion'] }),
+  admin: firmarLicencia({ k: 'CLAVE-ADM', d: 'equipo-prueba', p: 'completo', t: Date.now(), r: 'admin', m: ['clientes', 'casos', 'agenda', 'redactor', 'configuracion'] })
 };
 
 const correosEnviados = [];
@@ -125,7 +127,14 @@ globalThis.fetch = async (url, opts) => {
 const { dialog } = require('electron');
 const guardarOriginal = dialog.showSaveDialog.bind(dialog);
 const pdfsGuardados = [];
+const wordsGuardados = [];
 dialog.showSaveDialog = async (win, opts) => {
+  if (opts && opts.title === 'Guardar como Word') {
+    const destino = path.join(TMP, 'word', path.basename(opts.defaultPath));
+    fs.mkdirSync(path.dirname(destino), { recursive: true });
+    wordsGuardados.push({ destino, defaultPath: opts.defaultPath });
+    return { canceled: false, filePath: destino };
+  }
   if (opts && opts.title === 'Guardar PDF') {
     const destino = path.join(TMP, 'pdf', path.basename(opts.defaultPath));
     pdfsGuardados.push({ destino, defaultPath: opts.defaultPath });
@@ -144,9 +153,53 @@ ipcMain.handle('rc-export-xlsx', (_e, payload) => {
 
 // "Subir contrato firmado": se elige un PDF escaneado de prueba.
 fs.writeFileSync(path.join(fixtures, 'escaneo firmado.pdf'), '%PDF-1.4\n% contrato firmado de prueba\n');
+// Un .docx "hecho en Word": ZIP comprimido (deflate), estilos con nombres en
+// español, lista numerada, tabla con celdas combinadas y salto de página.
+const zlib = require('zlib');
+const CRC = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+const crc32 = (b) => { let c = 0xFFFFFFFF; for (const x of b) c = CRC[(c ^ x) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+function zipDeflate(archivos) {
+  const locales = [], centrales = []; let offset = 0;
+  for (const a of archivos) {
+    const nombre = Buffer.from(a.name), datos = Buffer.from(a.data), comp = zlib.deflateRawSync(datos), crc = crc32(datos);
+    const l = Buffer.alloc(30); l.writeUInt32LE(0x04034b50, 0); l.writeUInt16LE(20, 4); l.writeUInt16LE(8, 8); l.writeUInt32LE(crc, 14); l.writeUInt32LE(comp.length, 18); l.writeUInt32LE(datos.length, 22); l.writeUInt16LE(nombre.length, 26);
+    const c = Buffer.alloc(46); c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 4); c.writeUInt16LE(20, 6); c.writeUInt16LE(8, 10); c.writeUInt32LE(crc, 16); c.writeUInt32LE(comp.length, 20); c.writeUInt32LE(datos.length, 24); c.writeUInt16LE(nombre.length, 28); c.writeUInt32LE(offset, 42);
+    locales.push(l, nombre, comp); centrales.push(c, nombre); offset += 30 + nombre.length + comp.length;
+  }
+  const tam = centrales.reduce((s, b) => s + b.length, 0);
+  const fin = Buffer.alloc(22); fin.writeUInt32LE(0x06054b50, 0); fin.writeUInt16LE(archivos.length, 8); fin.writeUInt16LE(archivos.length, 10); fin.writeUInt32LE(tam, 12); fin.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locales, ...centrales, fin]);
+}
+const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+const r = (t, pr) => '<w:r>' + (pr ? '<w:rPr>' + pr + '</w:rPr>' : '') + '<w:t xml:space="preserve">' + t + '</w:t></w:r>';
+const docxWord = path.join(fixtures, 'Contrato hecho en Word.docx');
+fs.writeFileSync(docxWord, zipDeflate([
+  { name: '[Content_Types].xml', data: '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>' },
+  { name: 'word/styles.xml', data: '<?xml version="1.0"?><w:styles ' + W + '><w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>' +
+    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Ttulo1"><w:name w:val="heading 1"/></w:style>' +
+    '<w:style w:type="table" w:styleId="Tablaconcuadrcula"><w:name w:val="Table Grid"/></w:style></w:styles>' },
+  { name: 'word/numbering.xml', data: '<?xml version="1.0"?><w:numbering ' + W + '><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="3"><w:abstractNumId w:val="0"/></w:num></w:numbering>' },
+  { name: 'word/document.xml', data: '<?xml version="1.0"?><w:document ' + W + '><w:body>' +
+    '<w:p><w:pPr><w:pStyle w:val="Ttulo1"/><w:jc w:val="center"/></w:pPr>' + r('CONTRATO DE PRUEBA') + '</w:p>' +
+    '<w:p><w:pPr><w:jc w:val="both"/><w:ind w:firstLine="709"/></w:pPr>' + r('Texto en ') + r('negrita', '<w:b/>') + r(', en ') + r('cursiva', '<w:i/>') + r(' y ') + r('grande', '<w:sz w:val="32"/><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/>') + r('.') + '</w:p>' +
+    '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr></w:pPr>' + r('Primera condición') + '</w:p>' +
+    '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr></w:pPr>' + r('Segunda condición') + '</w:p>' +
+    '<w:tbl><w:tblPr><w:tblStyle w:val="Tablaconcuadrcula"/></w:tblPr><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid>' +
+      '<w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p>' + r('Celda combinada') + '</w:p></w:tc><w:tc><w:p>' + r('B1') + '</w:p></w:tc></w:tr>' +
+      '<w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc><w:tc><w:p>' + r('B2') + '</w:p></w:tc></w:tr></w:tbl>' +
+    '<w:p>' + r('Antes del salto') + '<w:r><w:br w:type="page"/></w:r>' + r('Después del salto') + '</w:p>' +
+    '<w:sectPr/></w:body></w:document>' }
+]));
+const abiertosWord = [];
 const abrirOriginal = dialog.showOpenDialog.bind(dialog);
 dialog.showOpenDialog = async (win, opts) => {
-  if (opts && opts.title === 'Contrato firmado escaneado') return { canceled: false, filePaths: [path.join(fixtures, 'escaneo firmado.pdf')] };
+  // "Abrir…" del redactor: primero el .docx que guardó la app, después el "hecho en Word".
+  if (opts && opts.title === 'Abrir documento') {
+    const archivo = abiertosWord.length === 0 && wordsGuardados.length ? wordsGuardados[wordsGuardados.length - 1].destino : docxWord;
+    abiertosWord.push(archivo);
+    return { canceled: false, filePaths: [archivo] };
+  }
+  if (opts && (opts.title === 'Contrato firmado escaneado' || opts.title === 'Contrato de servicios firmado')) return { canceled: false, filePaths: [path.join(fixtures, 'escaneo firmado.pdf')] };
   return abrirOriginal(win, opts);
 };
 // Abrir un archivo (PDF del contrato, firmado...) no abre nada: se anota.
@@ -191,9 +244,20 @@ function verificarArchivos() {
   const paginasPdf = pdfPaginas && fs.existsSync(pdfPaginas.destino) ? (fs.readFileSync(pdfPaginas.destino, 'latin1').match(/\/Type\s*\/Page[^s]/g) || []).length : 0;
   check('el PDF tiene las mismas páginas que las hojas del editor (' + paginasPdf + ')', !!pdfPaginas && paginasPdf === Number(pdfPaginas.destino.match(/paginas_(\d+)\.pdf$/)[1]));
   check('PDF del redactor guardado', pdfsGuardados.some(p => /\.pdf$/.test(p.destino) && !/Recibo_/.test(p.destino) && fs.existsSync(p.destino)));
-  check('modelos en la subcarpeta Modelos', listar(path.join(workDir, 'Modelos')).length === 2);
+  check('modelos en la subcarpeta Modelos (2 propios, 6 de motores y 4 de viajes)', listar(path.join(workDir, 'Modelos')).length === 12 && listar(path.join(workDir, 'Modelos')).includes('Motores - Contrato de venta a plazos.html') && listar(path.join(workDir, 'Modelos')).includes('Viajes - Autorización de viaje de menor.html'));
+  const ficha = path.join(workDir, 'Fichas', 'Comprador - Pedro Martínez.json');
+  check('ficha guardada en la carpeta Fichas', fs.existsSync(ficha) && JSON.parse(fs.readFileSync(ficha, 'utf8')).campos['Nombre del comprador'] === 'Pedro Martínez');
+  check('cláusula guardada en la carpeta Cláusulas', listar(path.join(workDir, 'Cláusulas')).includes('Fiador solidario.html'));
+  const word = wordsGuardados[0] && fs.existsSync(wordsGuardados[0].destino) ? fs.readFileSync(wordsGuardados[0].destino) : null;
+  check('documento de Word (.docx) válido, propuesto en la carpeta de trabajo', !!word && word.slice(0, 2).toString() === 'PK' && word.includes(Buffer.from('word/document.xml')) &&
+    word.includes(Buffer.from('Pedro Martínez')) && word.includes(Buffer.from('<w:b/>')) && path.dirname(wordsGuardados[0].defaultPath) === workDir);
+  const { leerDocx } = require(path.join(PROJECT, 'docx-zip'));
+  check('el .docx guardado se vuelve a leer', !!word && leerDocx(word).document.includes('DEBO Y PAGARÉ'));
   const exp = fs.existsSync(path.join(workDir, 'Expedientes')) ? fs.readdirSync(path.join(workDir, 'Expedientes')) : [];
-  check('carpeta de expediente con el archivo adjunto', exp.length === 1 && listar(path.join(workDir, 'Expedientes', exp[0])).includes('cedula-escaneada.txt'));
+  // Expediente de Juan (inquilino) y de Rosa (clienta)
+  const expJuan = exp.find(d => listar(path.join(workDir, 'Expedientes', d)).includes('cedula-escaneada.txt'));
+  check('carpeta de expediente con el archivo adjunto', exp.length === 2 && !!expJuan);
+  if (expJuan) exp.splice(exp.indexOf(expJuan), 1), exp.unshift(expJuan);
   const archivosExp = exp.length ? listar(path.join(workDir, 'Expedientes', exp[0])) : [];
   const pdfContrato = archivosExp.find(n => /^Contrato - .+\.pdf$/.test(n) && !n.includes('(firmado)'));
   const firmado = archivosExp.find(n => /^Contrato - .+ \(firmado\)\.pdf$/.test(n));
@@ -223,6 +287,9 @@ function verificarArchivos() {
   const ecInq = printed.find(p => p.bodyHtml.includes('ESTADO DE CUENTA DEL INQUILINO'));
   check('estado de cuenta del inquilino', !!ecInq && ['Juan Pérez', 'Ana Rodríguez', 'Luis Fiador', '10% de la cuota', 'Deuda vencida'].every(s => ecInq.bodyHtml.includes(s)));
 
+  check('envío rápido con la app de WhatsApp (whatsapp://) y la plantilla propia', opened.some(u => u.startsWith('whatsapp://send?phone=') && decodeURIComponent(u).includes('el agua se cortará')));
+  const reciboHon = printed.find(p => p.bodyHtml.includes('RECIBO DE HONORARIOS'));
+  check('recibo de honorarios', !!reciboHon && ['Rosa Herrera', 'VEINTE MIL PESOS DOMINICANOS', 'Anticipo', 'Determinación de herederos'].every(t => reciboHon.bodyHtml.includes(t)));
   check('WhatsApp con el número y el mensaje', opened.some(u => u.startsWith('https://wa.me/18095551234?text=') && decodeURIComponent(u).includes('Juan Pérez')));
   const xlsx = fs.existsSync(xlsxPath) ? fs.readFileSync(xlsxPath) : null;
   check('Excel exportado (.xlsx válido)', !!xlsx && xlsx.slice(0, 2).toString() === 'PK' && xlsx.includes(Buffer.from('Morosidad')) && xlsx.includes(Buffer.from('Liquidaciones')));

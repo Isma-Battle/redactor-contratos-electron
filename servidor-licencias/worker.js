@@ -10,39 +10,51 @@
 //    -> la acepta (es el mismo equipo).
 //  - Si la clave ya está ligada a OTRO deviceId -> la rechaza
 //    ("en uso en otro equipo").
-//  - Cuando la acepta, devuelve el PLAN de la licencia y un TOKEN
-//    firmado con ese plan, para que nadie pueda cambiárselo en su equipo:
-//      "completo" -> toda la aplicación (valor por defecto).
-//      "redactor" -> solo el redactor de contratos.
-//    También entrega la clave de descifrado del editor (DECRYPTION_KEY).
+//  - Cuando la acepta, devuelve un TOKEN firmado con las secciones que
+//    puede ver esa clave (y su rol), para que nadie pueda cambiárselas en
+//    su equipo. También entrega la clave de descifrado del editor
+//    (DECRYPTION_KEY).
+//
+// Permisos por secciones y roles (se administran desde el programa, en
+// Configuración -> Usuarios y permisos):
+//  - "vendedor": tú. Ve y administra todas las claves: crea claves, elige
+//    sus secciones, las hace "administrador" y fija cuántos usuarios puede
+//    tener cada administrador.
+//  - "admin": un cliente con acceso total (p. ej. el dueño de un despacho).
+//    Crea las claves de sus empleados (hasta su "maxUsuarios") y elige qué
+//    secciones ve cada una, solo entre las que él mismo tiene.
+//  - Sin rol: un usuario normal; ve las secciones de su "modulos".
+//  Lo que se le quita a un administrador se les quita también a sus
+//  empleados. Los cambios se aplican la próxima vez que se abre el programa
+//  (y KV puede tardar hasta un minuto en propagarlos).
 //
 // Variables del Worker (Configuración / Settings -> Variables):
-//  - LICENSES (KV namespace): las licencias. Igual que antes.
-//  - DECRYPTION_KEY (secreto): igual que antes.
-//  - LICENSE_SIGNING_KEY (secreto, NUEVO): pega aquí todo el contenido
-//    del archivo servidor-licencias/clave-privada.json (empieza por
-//    {"crv":"Ed25519"...). Marca "Cifrar" (Encrypt). Después borra ese
-//    archivo de tu equipo.
+//  - LICENSES (KV namespace): las licencias.
+//  - DECRYPTION_KEY (secreto).
+//  - LICENSE_SIGNING_KEY (secreto): todo el contenido del archivo
+//    servidor-licencias/clave-privada.json (empieza por {"crv":"Ed25519"...),
+//    marcado "Cifrar" (Encrypt). Después borra ese archivo de tu equipo.
 //
-// Cómo dar de alta una licencia (Workers KV -> namespace -> Add entry):
+// Alta manual de una licencia (Workers KV -> namespace -> Add entry):
 //  - Clave (Key): la clave que le das al cliente, p. ej. ACME-2026.
 //  - Valor (Value):
-//      {}                    -> licencia completa
-//      {"plan":"redactor"}   -> solo el redactor
+//      {}                         -> todas las secciones
+//      {"plan":"redactor"}        -> solo el redactor (forma antigua)
+//      {"rol":"vendedor"}         -> tu clave: administra todas las demás
+//  La primera vez, crea a mano tu propia clave con {"rol":"vendedor"} y
+//  actívala en tu programa; las demás ya se crean desde Configuración.
 //
-// Cambiar el plan de un cliente que ya activó: abre su entrada y añade o
-// cambia "plan" SIN borrar su deviceId, por ejemplo:
-//   {"deviceId":"…","activatedAt":"…","plan":"redactor"}
-// Se aplica la próxima vez que abra el programa.
+// Si un cliente cambia de equipo legítimamente: "Liberar equipo" en
+// Configuración (o borra "deviceId" de su entrada) y se activa en el nuevo.
 //
-// Si el cliente cambia de equipo legítimamente: deja el valor solo con su
-// plan ({} o {"plan":"redactor"}) para que se active en el nuevo equipo.
-//
-// Versiones antiguas del programa no saben limitarse al redactor: a una
-// licencia "redactor" se le pide actualizar en vez de abrirse completa.
+// Versiones antiguas del programa no saben limitarse a unas secciones: a
+// una licencia con secciones limitadas se le pide actualizar.
 // ---------------------------------------------------------------
 
-const PLANES = ['completo', 'redactor'];
+// Secciones del programa (las vistas del menú).
+const MODULOS = ['resumen', 'propietarios', 'edificios', 'unidades', 'inquilinos', 'contratos', 'mantenimiento',
+  'cobros', 'gastos', 'liquidaciones', 'balance', 'reportes', 'clientes', 'casos', 'agenda', 'redactor', 'configuracion'];
+const ROLES = ['vendedor', 'admin'];
 
 export default {
   async fetch(request, env) {
@@ -66,21 +78,25 @@ export default {
       return json({ ok: false, reason: 'missing_fields' }, 400);
     }
 
-    const raw = await env.LICENSES.get(licenseKey);
-    if (raw === null) {
+    if (body.accion) return administrar(env, licenseKey, deviceId, body);
+
+    const record = await leer(env, licenseKey);
+    if (!record) {
       return json({ ok: false, reason: 'invalid_key' });
     }
-
-    let record;
-    try {
-      record = JSON.parse(raw);
-    } catch (err) {
-      record = {};
+    if (record.suspendida) {
+      return json({ ok: false, reason: 'disabled' });
     }
-    const plan = PLANES.includes(record.plan) ? record.plan : 'completo';
 
-    // Un programa antiguo (no manda appVersion) abriría todo: que actualice.
-    if (plan !== 'completo' && !body.appVersion) {
+    const modulos = await modulosEfectivos(env, record);
+    // Sin ninguna sección (p. ej. su administrador está suspendido): no abre.
+    if (modulos && !modulos.length) {
+      return json({ ok: false, reason: 'disabled' });
+    }
+    const plan = modulos && modulos.every(m => m === 'redactor' || m === 'configuracion') ? 'redactor' : 'completo';
+
+    // Un programa que no sabe de secciones abriría todo: que actualice.
+    if ((plan !== 'completo' && !body.appVersion) || (modulos && plan === 'completo' && !body.modulos)) {
       return json({ ok: false, reason: 'update_required' });
     }
 
@@ -99,15 +115,157 @@ export default {
       return json({ ok: false, reason: 'in_use_elsewhere' });
     }
 
+    const datos = { k: licenseKey, d: deviceId, p: plan, t: Date.now() };
+    if (modulos) datos.m = modulos;
+    if (ROLES.includes(record.rol)) datos.r = record.rol;
     let token;
     try {
-      token = await firmar(env, { k: licenseKey, d: deviceId, p: plan, t: Date.now() });
+      token = await firmar(env, datos);
     } catch (err) {
       return json({ ok: false, reason: 'server_misconfigured' }, 500);
     }
     return json({ ok: true, status, plan, token, decryptionKey: env.DECRYPTION_KEY });
   }
 };
+
+async function leer(env, clave) {
+  const raw = await env.LICENSES.get(clave);
+  if (raw === null) return null;
+  try { return JSON.parse(raw) || {}; } catch (err) { return {}; }
+}
+
+// Secciones propias de una licencia: null = todas.
+function modulosPropios(record) {
+  let m = null;
+  if (Array.isArray(record.modulos)) m = record.modulos.filter(x => MODULOS.includes(x));
+  else if (record.plan === 'redactor') m = ['redactor', 'configuracion'];
+  // Quien administra siempre necesita Configuración.
+  if (m && ROLES.includes(record.rol) && !m.includes('configuracion')) m.push('configuracion');
+  return m;
+}
+function interseccion(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  return a.filter(x => b.includes(x));
+}
+// Las de la licencia limitadas por las de su administrador (si lo tiene).
+async function modulosEfectivos(env, record) {
+  let m = modulosPropios(record);
+  if (record.owner) {
+    const dueno = await leer(env, record.owner);
+    if (!dueno || dueno.suspendida) return [];
+    m = interseccion(m, modulosPropios(dueno));
+  }
+  return m;
+}
+
+// ---------- Administración de claves (Configuración -> Usuarios y permisos) ----------
+async function administrar(env, licenseKey, deviceId, body) {
+  const yo = await leer(env, licenseKey);
+  // Solo un vendedor o un administrador, desde el equipo donde activó su clave.
+  if (!yo || yo.suspendida || !ROLES.includes(yo.rol) || yo.deviceId !== deviceId) {
+    return json({ ok: false, reason: 'forbidden' }, 403);
+  }
+  const vendedor = yo.rol === 'vendedor';
+  const misModulos = vendedor ? null : await modulosEfectivos(env, yo);
+  const limitar = (lista) => {
+    const m = Array.isArray(lista) ? MODULOS.filter(x => lista.includes(x)) : null;
+    return vendedor ? m : interseccion(m, misModulos) || MODULOS.slice();
+  };
+  // ¿Puede administrar esa clave? El vendedor, todas menos la suya; un administrador, las de sus empleados.
+  const puede = (clave, r) => r && clave !== licenseKey && (vendedor || r.owner === licenseKey);
+
+  if (body.accion === 'admin-listar') {
+    let claves = [];
+    if (vendedor) {
+      let cursor;
+      do {
+        const pagina = await env.LICENSES.list({ cursor });
+        claves = claves.concat(pagina.keys.map(k => k.name));
+        cursor = pagina.list_complete ? null : pagina.cursor;
+      } while (cursor && claves.length < 2000);
+      claves = claves.filter(k => k !== licenseKey);
+    } else {
+      claves = Array.isArray(yo.usuarios) ? yo.usuarios : [];
+    }
+    const usuarios = [];
+    for (const clave of claves) {
+      const r = await leer(env, clave);
+      if (r) usuarios.push(resumen(clave, r));
+    }
+    return json({ ok: true, rol: yo.rol, modulos: misModulos, maxUsuarios: vendedor ? null : Number(yo.maxUsuarios) || 0, usuarios });
+  }
+
+  if (body.accion === 'admin-crear') {
+    const propios = Array.isArray(yo.usuarios) ? yo.usuarios : [];
+    if (!vendedor && propios.length >= (Number(yo.maxUsuarios) || 0)) return json({ ok: false, reason: 'limit_reached' });
+    let clave;
+    do { clave = nuevaClave(); } while (await env.LICENSES.get(clave) !== null);
+    const r = { nombre: texto(body.nombre), creada: new Date().toISOString(), creadaPor: licenseKey };
+    const m = limitar(body.modulos);
+    if (m) r.modulos = m;
+    if (vendedor) {
+      if (ROLES.includes(body.rol) && body.rol !== 'vendedor') r.rol = body.rol;
+      if (r.rol === 'admin') r.maxUsuarios = Math.max(0, Math.min(500, Math.floor(Number(body.maxUsuarios) || 0)));
+    } else {
+      r.owner = licenseKey;
+      yo.usuarios = propios.concat(clave);
+      await env.LICENSES.put(licenseKey, JSON.stringify(yo));
+    }
+    await env.LICENSES.put(clave, JSON.stringify(r));
+    return json({ ok: true, usuario: resumen(clave, r) });
+  }
+
+  const clave = texto(body.clave);
+  const r = await leer(env, clave);
+  if (!puede(clave, r)) return json({ ok: false, reason: 'forbidden' }, 403);
+
+  if (body.accion === 'admin-guardar') {
+    if ('nombre' in body) r.nombre = texto(body.nombre);
+    if ('modulos' in body) {
+      const m = limitar(body.modulos);
+      if (m) r.modulos = m; else delete r.modulos;
+      delete r.plan;
+    }
+    if ('suspendida' in body) { if (body.suspendida) r.suspendida = true; else delete r.suspendida; }
+    if (vendedor && 'rol' in body) {
+      if (body.rol === 'admin') r.rol = 'admin'; else delete r.rol;
+    }
+    if (vendedor && r.rol === 'admin' && 'maxUsuarios' in body) r.maxUsuarios = Math.max(0, Math.min(500, Math.floor(Number(body.maxUsuarios) || 0)));
+    if (r.rol !== 'admin') delete r.maxUsuarios;
+    await env.LICENSES.put(clave, JSON.stringify(r));
+    return json({ ok: true, usuario: resumen(clave, r) });
+  }
+
+  if (body.accion === 'admin-liberar') {
+    delete r.deviceId;
+    delete r.activatedAt;
+    await env.LICENSES.put(clave, JSON.stringify(r));
+    return json({ ok: true, usuario: resumen(clave, r) });
+  }
+
+  return json({ ok: false, reason: 'bad_request' }, 400);
+}
+
+// Lo que el programa necesita de una clave (nunca el deviceId).
+function resumen(clave, r) {
+  return {
+    clave, nombre: r.nombre || '', modulos: modulosPropios(r), rol: ROLES.includes(r.rol) ? r.rol : '',
+    owner: r.owner || '', maxUsuarios: r.rol === 'admin' ? Number(r.maxUsuarios) || 0 : null,
+    usuarios: Array.isArray(r.usuarios) ? r.usuarios.length : 0,
+    activada: !!r.deviceId, activadaEl: r.activatedAt || '', suspendida: !!r.suspendida
+  };
+}
+
+function texto(v) { return String(v || '').trim().slice(0, 80); }
+
+// RH-XXXX-XXXX-XXXX con letras y números que no se confunden (sin 0/O, 1/I).
+function nuevaClave() {
+  const letras = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.getRandomValues(new Uint8Array(12));
+  const s = Array.from(bytes, b => letras[b % letras.length]).join('');
+  return 'RH-' + s.slice(0, 4) + '-' + s.slice(4, 8) + '-' + s.slice(8, 12);
+}
 
 // Token = base64url(JSON) + "." + base64url(firma Ed25519 del JSON).
 // El programa lo comprueba con la clave pública (licencia-publica.pem).

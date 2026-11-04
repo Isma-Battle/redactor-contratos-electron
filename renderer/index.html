@@ -1123,19 +1123,41 @@
     gateStatus.className = 'license-status' + (kind ? ' ' + kind : '');
   }
 
-  // Abre la aplicación con el plan de la licencia: gestion.js escucha
-  // 'rc-plan' ("completo" o "redactor") y oculta lo que no corresponde.
-  function unlockApp(plan){
-    window.rcPlan = plan;
-    document.dispatchEvent(new CustomEvent('rc-plan', { detail: plan }));
+  // Abre la aplicación con lo que permite la licencia: gestion.js escucha
+  // 'rc-plan' ({ plan, modulos, rol }) y oculta las secciones no permitidas.
+  // modulos: lista de secciones (null = todas las del plan); rol: "vendedor"
+  // o "admin" administran claves en Configuración.
+  function unlockApp(v){
+    const permisos = { plan: v.plan, modulos: v.modulos || null, rol: v.rol || '' };
+    window.rcPlan = permisos.plan;
+    window.rcPermisos = permisos;
+    document.dispatchEvent(new CustomEvent('rc-plan', { detail: permisos }));
     gate.classList.add('gate-hidden');
   }
+
+  // Administración de claves (Configuración -> Usuarios y permisos). El
+  // servidor solo la acepta de un vendedor o administrador, desde su equipo.
+  window.rcLicenciaAdmin = {
+    clave: () => localStorage.getItem('rc_license_key') || '',
+    async llamar(accion, datos){
+      try {
+        const res = await fetch(WORKER_URL, {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify(Object.assign({}, datos, { accion, licenseKey: localStorage.getItem('rc_license_key') || '', deviceId: getOrCreateDeviceId() }))
+        });
+        return await res.json();
+      } catch (err) {
+        return { ok: false, reason: 'sin-conexion' };
+      }
+    }
+  };
 
   async function verifyLicense(key, deviceId){
     const res = await fetch(WORKER_URL, {
       method: 'POST',
       headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ licenseKey: key, deviceId: deviceId, appVersion: window.rcApp ? window.rcApp.version : '' })
+      body: JSON.stringify({ licenseKey: key, deviceId: deviceId, appVersion: window.rcApp ? window.rcApp.version : '', modulos: 1 })
     });
     return res.json();
   }
@@ -1165,7 +1187,7 @@
         const v = token && localStorage.getItem('rc_license_key') === key ? await planDelToken(token, key, deviceId, OFFLINE_GRACE_MS) : null;
         if (v && v.ok) {
           showStatus('Sin conexión: usando la última verificación válida (tienes ' + Math.max(0, Math.round((OFFLINE_GRACE_MS - v.edadMs) / 3600000)) + 'h de margen).', '');
-          unlockApp(v.plan);
+          unlockApp(v);
         } else {
           showStatus('No se pudo conectar con el servidor de licencias. Revisa tu conexión a internet e inténtalo de nuevo.', 'err');
         }
@@ -1186,13 +1208,14 @@
         if (result.token) localStorage.setItem('rc_license_token', result.token);
         localStorage.removeItem('rc_license_last_ok');
         showStatus('Licencia verificada.', 'ok');
-        unlockApp(v.plan);
+        unlockApp(v);
         return;
       }
       let msg = 'La clave de licencia no es válida.';
       if (result.reason === 'in_use_elsewhere') msg = 'Esta licencia ya está activada en otro equipo. Contacta a quien te la entregó.';
       if (result.reason === 'invalid_key') msg = 'Esa clave de licencia no existe.';
       if (result.reason === 'update_required') msg = 'Esta licencia necesita la última versión del programa.';
+      if (result.reason === 'disabled') msg = 'Esta licencia está suspendida. Contacta a quien te la entregó.';
       if (window.rcLicencia && window.rcLicencia.registrar) window.rcLicencia.registrar('Licencia rechazada por el servidor: ' + (result.reason || 'sin motivo'));
       if (result.reason === 'server_misconfigured') {
         // Fallo del servidor, no de la clave: se conserva para reintentar.
@@ -1291,7 +1314,11 @@
   </button>
 
   <div class="nav-label">Legal</div>
-  <button type="button" class="nav-item" data-view="casos" title="Casos de cobro y desalojo">
+  <button type="button" class="nav-item" data-view="clientes" title="Clientes">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 13h18"/></svg>
+    <span>Clientes</span>
+  </button>
+  <button type="button" class="nav-item" data-view="casos" title="Casos">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M7 21h10M5 7h14M5 7l-3 6a3 3 0 0 0 6 0zM19 7l-3 6a3 3 0 0 0 6 0z"/></svg>
     <span>Casos</span><span class="nav-count" data-count="casosAbiertos" title="Casos abiertos"></span>
   </button>
@@ -1385,10 +1412,11 @@
       </div>
     </header>
     <div class="tile-legend" aria-label="Leyenda de colores">
+      <span class="pago-al-dia">Al día</span>
+      <span class="pago-pendiente">Cuota del mes pendiente</span>
+      <span class="pago-atrasado">Atrasado</span>
       <span class="tile-disponible">Disponible</span>
-      <span class="tile-ocupado">Ocupado</span>
-      <span class="tile-por-vencer">Por vencer</span>
-      <span class="tile-vencido">Vencido</span>
+      <span class="leyenda-vence">Contrato por vencer</span>
     </div>
     <div class="bld-list" id="tableEdificios"></div>
   </div>
@@ -1466,12 +1494,26 @@
 </section>
 
 <!-- ---------- Legal ---------- -->
+<section class="view" data-view="clientes" hidden>
+  <div class="mgmt">
+    <header class="mgmt-head">
+      <div><h2>Clientes</h2></div>
+      <div class="mgmt-actions">
+        <input type="search" class="search-input mgmt-search" id="searchClientes" placeholder="Buscar nombre, cédula o teléfono...">
+        <button type="button" class="btn-brass" data-new="cliente">+ Nuevo cliente</button>
+      </div>
+    </header>
+    <div class="mgmt-card table-card" id="tableClientes"></div>
+  </div>
+</section>
+
 <section class="view" data-view="casos" hidden>
   <div class="mgmt">
     <header class="mgmt-head">
-      <div><h2>Casos de cobro y desalojo</h2></div>
+      <div><h2>Casos</h2></div>
       <div class="mgmt-actions">
-        <input type="search" class="search-input mgmt-search" id="searchCasos" placeholder="Buscar inquilino, tribunal o expediente...">
+        <input type="search" class="search-input mgmt-search" id="searchCasos" placeholder="Buscar cliente, contraparte, tribunal o expediente...">
+        <select class="mgmt-select" id="filterCasosTipo" title="Filtrar por proceso"></select>
         <select class="mgmt-select" id="filterCasosEstado" title="Filtrar por estado">
           <option value="abiertos">Abiertos</option>
           <option value="cerrados">Cerrados</option>
@@ -1503,7 +1545,7 @@
         <div class="ag-cal" id="agendaCal"></div>
         <div class="ag-leyenda">
           <span><i class="ag-audiencia"></i>Audiencia</span><span><i class="ag-plazo"></i>Plazo</span><span><i class="ag-cita"></i>Cita</span>
-          <span><i class="ag-tarea"></i>Tarea</span><span><i class="ag-vencimiento"></i>Vence un contrato</span><span><i class="ag-aumento"></i>Aumento</span>
+          <span><i class="ag-tarea"></i>Tarea</span><span><i class="ag-vencimiento"></i>Vencimiento</span><span><i class="ag-aumento"></i>Aumento</span><span><i class="ag-viaje"></i>Viaje</span>
         </div>
       </div>
       <div class="mgmt-card ag-lista-card" id="agendaLista"></div>
@@ -1523,7 +1565,7 @@
           <button type="button" class="btn-panel" id="cobrosNext" title="Mes siguiente" aria-label="Mes siguiente">›</button>
         </div>
         <select class="mgmt-select" id="cobrosEdificio" title="Filtrar por edificio"></select>
-        <button type="button" class="btn-panel" id="btnLote" title="Enviar recordatorios a todos los inquilinos con atraso">Recordar a los atrasados</button>
+        <button type="button" class="btn-panel" id="btnLote" title="Recordatorios y avisos por WhatsApp y correo">Envío rápido</button>
         <button type="button" class="btn-brass" data-new="pago">+ Registrar pago</button>
       </div>
     </header>
@@ -1629,6 +1671,8 @@
     <div class="stat-grid" id="repStats"></div>
     <h3 class="section-title">Morosidad por antigüedad</h3>
     <div class="mgmt-card table-card" id="repMorosidad"></div>
+    <h3 class="section-title">Proyección de cobros</h3>
+    <div class="mgmt-card table-card" id="repProyeccion"></div>
     <div class="mgmt-columns">
       <div class="mgmt-card">
         <h3>Depósitos en custodia</h3>
@@ -1733,6 +1777,10 @@
             <input type="tel" data-ajuste="despachoTelefono" placeholder="809-000-0000"></label>
           <label class="cfg-field"><span>Firma de los recordatorios de pago</span>
             <input type="text" data-ajuste="firma" placeholder="La administración"></label>
+          <label class="cfg-field"><span>Abrir WhatsApp con</span>
+            <select data-ajuste="whatsappModo"><option value="wame">El navegador (wa.me)</option><option value="app">La app de WhatsApp (más rápido)</option><option value="web">WhatsApp Web</option></select></label>
+          <label class="cfg-field" style="grid-column:1 / -1"><span>Datos para recibir pagos ({datos_pago} en los mensajes)</span>
+            <textarea data-ajuste="datosPago" rows="2" placeholder="Banco Popular · Cta. 123-456789-0 · a nombre de..."></textarea></label>
         </div>
       </section>
 
@@ -1764,6 +1812,23 @@
             <select data-ajuste="salida"><option value="navegador">Abrir en el navegador para imprimir</option><option value="pdf">Guardar como PDF</option></select></label>
           <label class="cfg-field"><span>ITBIS sobre la comisión (%)</span>
             <input type="number" min="0" max="100" step="0.01" data-ajuste="itbisComision" data-tipo="numero" placeholder="Vacío: no se aplica"></label>
+        </div>
+      </section>
+
+      <section class="mgmt-card cfg-card cfg-wide solo-completo">
+        <h3>Abogado</h3>
+        <p class="cfg-desc">Para los campos "Generales del abogado", su cédula y matrícula en los documentos.</p>
+        <div class="cfg-fields">
+          <label class="cfg-field"><span>Nombre completo</span>
+            <input type="text" data-ajuste="abogadoNombre" placeholder="Ej: Juan Pérez García"></label>
+          <label class="cfg-field"><span>Sexo</span>
+            <select data-ajuste="abogadoSexo"><option value="">—</option><option value="M">Masculino</option><option value="F">Femenino</option></select></label>
+          <label class="cfg-field"><span>Cédula</span>
+            <input type="text" data-ajuste="abogadoCedula" placeholder="000-0000000-0"></label>
+          <label class="cfg-field"><span>Matrícula del Colegio de Abogados</span>
+            <input type="text" data-ajuste="abogadoMatricula" placeholder="Ej: 12345-678-90"></label>
+          <label class="cfg-field" style="grid-column:1 / -1"><span>Domicilio profesional (estudio)</span>
+            <input type="text" data-ajuste="abogadoDomicilio" placeholder="Calle, número, sector, ciudad"></label>
         </div>
       </section>
 
@@ -1805,6 +1870,14 @@
         </div>
       </section>
 
+      <section class="mgmt-card cfg-card cfg-wide" id="cfgUsuarios" hidden>
+        <div class="cfg-card-head">
+          <div><h3>Usuarios y permisos</h3><p class="cfg-desc" id="cfgUsuariosDesc"></p></div>
+          <button type="button" class="btn-brass" id="cfgUsuariosNuevo" data-act="usr-nuevo">+ Nuevo usuario</button>
+        </div>
+        <div id="cfgUsuariosLista"></div>
+      </section>
+
       <section class="mgmt-card cfg-card">
         <h3>Seguridad</h3>
         <div class="cfg-row">
@@ -1840,10 +1913,12 @@
     </label>
     <span class="rd-status" id="saveStatus">Ningún guardado todavía.</span>
     <div class="rd-actions">
+      <button type="button" class="btn-panel" id="btnAbrirDoc" title="Abrir un documento de Word (.docx), .doc o .txt">Abrir…</button>
       <button type="button" class="btn-panel" id="btnLoadText" title="Pegar el texto de un contrato">Cargar texto</button>
       <button type="button" class="btn-panel" id="btnSaveTemplate" disabled title="Guardar este documento como modelo reutilizable">Guardar como modelo</button>
-      <button type="button" class="btn-panel" id="btnPrint" disabled title="Abrir en el navegador para imprimir (Ctrl+P)">Imprimir</button>
+      <button type="button" class="btn-panel" id="btnPrint" disabled title="Imprimir (Ctrl+P)">Imprimir</button>
       <button type="button" class="btn-panel" id="btnPdf" disabled title="Guardar el documento como PDF">PDF</button>
+      <button type="button" class="btn-panel" id="btnWord" disabled title="Guardar el documento como Word (.docx)">Word</button>
       <button type="button" class="btn-brass" id="btnSaveNow" title="Guardar una versión .doc en la carpeta de trabajo (Ctrl+S)">Guardar .doc</button>
     </div>
   </div>
@@ -1864,6 +1939,7 @@
         <button type="button" role="tab" class="seg-tab active" data-lib-tab="documentos" aria-selected="true">Documentos <span class="seg-count" id="libCountDocs"></span></button>
         <button type="button" role="tab" class="seg-tab" data-lib-tab="modelos" aria-selected="false">Modelos <span class="seg-count" id="libCountModelos"></span></button>
         <button type="button" role="tab" class="seg-tab" data-lib-tab="campos" aria-selected="false">Campos <span class="seg-count" id="libCountCampos"></span></button>
+        <button type="button" role="tab" class="seg-tab" data-lib-tab="clausulas" aria-selected="false" title="Cláusulas para insertar en cualquier documento">Cláusulas <span class="seg-count" id="libCountClausulas"></span></button>
       </div>
 
       <div class="rd-panel" data-rd-panel="biblioteca">
@@ -1884,11 +1960,23 @@
       <div class="rd-panel" data-rd-panel="campos" hidden>
         <div class="rd-panel-head">
           <span id="fieldsSummary">Sin campos</span>
+          <button type="button" class="link-btn" id="btnRellenarCampos" title="Completar todos los campos en un formulario">Rellenar…</button>
           <button type="button" class="link-btn" data-rd-insertar-campo>+ Campo</button>
         </div>
         <div class="rd-fields" id="fieldsList"></div>
         <div class="rd-panel-head rd-panel-head-sub"><span>Imágenes</span><span class="seg-count" id="imagesCount"></span></div>
         <div class="rd-images" id="imagesList"></div>
+      </div>
+
+      <div class="rd-panel" data-rd-panel="clausulas" hidden>
+        <div class="rd-panel-head">
+          <span id="clausulasSummary">Cláusulas</span>
+          <button type="button" class="link-btn" id="btnGuardarClausula" title="Guardar el texto seleccionado como cláusula">+ Guardar selección</button>
+        </div>
+        <div class="lib-search-row">
+          <input type="search" id="clausulasBuscar" class="search-input" placeholder="Buscar cláusula...">
+        </div>
+        <div class="lib-list" id="clausulasLista"></div>
       </div>
     </aside>
 
@@ -1940,6 +2028,7 @@
         <span class="format-separator"></span>
         <button type="button" data-command="createLink" title="Insertar enlace"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></button>
         <button type="button" data-command="removeFormat" title="Quitar formato"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h12M12 5l-3 14M4 20l16-16"/></svg></button>
+        <button type="button" id="btnBuscarTexto" title="Buscar y reemplazar (Ctrl+F)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg></button>
         <button type="button" id="btnPageBreak" title="Insertar salto de página"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v5h12V3M6 21v-5h12v5M3 12h3M9 12h2M13 12h2M18 12h3"/></svg></button>
       </div>
 
@@ -2191,8 +2280,20 @@
 <!-- Modal: recordatorios en lote -->
 <div class="overlay" id="loteOverlay">
   <div class="modal modal-form modal-lote">
-    <h3>Recordatorios de pago</h3>
+    <h3>Envío rápido</h3>
     <div class="modal-sub" id="loteSub"></div>
+    <div class="lote-filtros">
+      <select class="mgmt-select" id="loteDestino" title="A quién enviar">
+        <option value="atrasados">Inquilinos con pagos atrasados</option>
+        <option value="activos">Todos los inquilinos con contrato activo</option>
+      </select>
+      <select class="mgmt-select" id="loteEdificio" title="Edificio"></select>
+    </div>
+    <details class="lote-plantilla">
+      <summary>Mensaje</summary>
+      <textarea id="lotePlantilla" rows="7" spellcheck="true"></textarea>
+      <div class="lote-vars"><span id="loteVariables"></span><button type="button" class="link-btn" id="lotePlantillaPor" hidden>Restablecer</button></div>
+    </details>
     <div class="lote-todos">
       <button type="button" class="btn-brass" id="loteTodos">Enviar a todos</button>
       <label class="lote-opcion"><input type="checkbox" id="loteWaTambien"> WhatsApp también a quien recibe correo</label>
@@ -3355,6 +3456,7 @@
     btnInsertImage.disabled = false;
     btnPrint.disabled = false;
     btnPdf.disabled = !(window.rcPrint && window.rcPrint.pdf);
+    document.getElementById('btnWord').disabled = false;
     btnSaveTemplate.disabled = false;
     bindImageWrapperInteractions(editor);
     refreshFieldsList();
@@ -3379,6 +3481,7 @@
   let folderDocs = [];
   let folderModelos = [];
   let libraryTab = 'documentos';
+  const versionesAbiertas = new Set();
 
   function folderReady(){ return !!(files && workFolder.exists); }
 
@@ -3439,9 +3542,11 @@
       b.setAttribute('aria-selected', active ? 'true' : 'false');
     });
     // "Campos" es otro panel; "Documentos" y "Modelos" comparten la biblioteca.
-    document.querySelector('[data-rd-panel="biblioteca"]').hidden = tab === 'campos';
+    document.querySelector('[data-rd-panel="biblioteca"]').hidden = tab === 'campos' || tab === 'clausulas';
     document.querySelector('[data-rd-panel="campos"]').hidden = tab !== 'campos';
-    if (tab === 'campos') return;
+    document.querySelector('[data-rd-panel="clausulas"]').hidden = tab !== 'clausulas';
+    if (tab === 'clausulas') document.dispatchEvent(new CustomEvent('rc-clausulas'));
+    if (tab === 'campos' || tab === 'clausulas') return;
     libraryTab = tab;
     libSearchInput.placeholder = tab === 'modelos' ? 'Buscar modelo...' : 'Buscar documento...';
     renderLibrary();
@@ -3478,19 +3583,42 @@
 
     const q = libSearchInput.value.trim().toLowerCase();
     if (libraryTab === 'modelos') {
+      // "Categoría - Nombre" se agrupa bajo su categoría.
       const list = folderModelos.filter(m => !q || m.name.toLowerCase().includes(q));
-      libListEl.innerHTML = list.length
-        ? list.map(m => libItem('modelo', '▣', m.name, 'Modificado ' + formatFileDate(m.mtime),
-            '<button type="button" class="btn-panel" data-lib="usar" data-name="' + escapeHtml(m.id) + '">Usar</button>' +
-            '<button type="button" class="btn-panel lib-del" data-lib="borrar-modelo" data-name="' + escapeHtml(m.id) + '" title="Mover a la papelera" aria-label="Eliminar modelo">✕</button>')).join('')
-        : '<div class="lib-empty">' + (q ? 'Ningún modelo coincide con "' + escapeHtml(q) + '".' : '<strong>Todavía no hay modelos</strong>Escribe o carga un contrato, inserta campos como "Nombre del inquilino" y pulsa "Guardar como modelo".') + '</div>';
+      const categoria = (m) => { const i = m.name.indexOf(' - '); return i > 0 ? m.name.slice(0, i) : ''; };
+      let ultima = null;
+      libListEl.innerHTML = (list.length
+        ? list.slice().sort((a, b) => (categoria(a) || '\uffff').localeCompare(categoria(b) || '\uffff') || a.name.localeCompare(b.name)).map(m => {
+            const cat = categoria(m);
+            const cabecera = cat !== ultima && (cat || ultima) ? '<div class="lib-grupo">' + escapeHtml(cat || 'Otros') + '</div>' : '';
+            ultima = cat;
+            return cabecera + libItem('modelo', '▣', cat ? m.name.slice(cat.length + 3) : m.name, 'Modificado ' + formatFileDate(m.mtime),
+              '<button type="button" class="btn-panel" data-lib="usar" data-name="' + escapeHtml(m.id) + '">Usar</button>' +
+              '<button type="button" class="btn-panel lib-del" data-lib="borrar-modelo" data-name="' + escapeHtml(m.id) + '" title="Mover a la papelera" aria-label="Eliminar modelo">✕</button>');
+          }).join('')
+        : '<div class="lib-empty">' + (q ? 'Ningún modelo coincide con "' + escapeHtml(q) + '".' : '<strong>Todavía no hay modelos</strong>Escribe o carga un contrato, inserta campos como "Nombre del inquilino" y pulsa "Guardar como modelo".') + '</div>') +
+        '<button type="button" class="link-btn lib-paquetes" data-lib="paquetes">+ Modelos de ejemplo…</button>';
       libHintEl.textContent = 'Carpeta: ' + workFolder.name + '\\Modelos';
     } else {
+      // Cada guardado es una versión ("nombre_fecha_hora"): se muestra la
+      // última de cada documento y las anteriores se despliegan debajo.
       const list = folderDocs.filter(d => !q || d.name.toLowerCase().includes(q));
+      const grupos = new Map();
+      list.forEach(d => {
+        const base = d.name.replace(/\.docx?$/i, '').replace(/_(v\d+_)?\d{4}-\d{2}-\d{2}_\d{2}-\d{2}(-\d{2})?$/, '');
+        if (!grupos.has(base)) grupos.set(base, []);
+        grupos.get(base).push(d);
+      });
+      const fila = (d, titulo, extra) => libItem('doc', /\.docx$/i.test(d.name) ? 'W' : 'DOC', titulo, formatFileDate(d.mtime),
+        extra + '<button type="button" class="btn-panel" data-lib="abrir" data-name="' + escapeHtml(d.name) + '">Abrir</button>' +
+        '<button type="button" class="btn-panel" data-lib="imprimir" data-name="' + escapeHtml(d.name) + '" title="Abrir e imprimir">⎙</button>');
       libListEl.innerHTML = list.length
-        ? list.map(d => libItem('doc', 'DOC', d.name.replace(/\.docx?$/i, ''), formatFileDate(d.mtime),
-            '<button type="button" class="btn-panel" data-lib="abrir" data-name="' + escapeHtml(d.name) + '">Abrir</button>' +
-            '<button type="button" class="btn-panel" data-lib="imprimir" data-name="' + escapeHtml(d.name) + '" title="Abrir e imprimir">⎙</button>')).join('')
+        ? [...grupos.entries()].map(([base, versiones]) => {
+            const abierto = versionesAbiertas.has(base);
+            const boton = versiones.length > 1 ? '<button type="button" class="btn-panel lib-versiones' + (abierto ? ' active' : '') + '" data-lib="versiones" data-name="' + escapeHtml(base) + '" title="Versiones anteriores">' + versiones.length + ' ▾</button>' : '';
+            return fila(versiones[0], versiones.length > 1 ? base : versiones[0].name.replace(/\.docx?$/i, ''), boton) +
+              (abierto ? '<div class="lib-versiones-lista">' + versiones.slice(1).map(d => fila(d, 'Versión del ' + formatFileDate(d.mtime), '')).join('') + '</div>' : '');
+          }).join('')
         : '<div class="lib-empty">' + (q ? 'Ningún documento coincide con "' + escapeHtml(q) + '".' : '<strong>Todavía no hay documentos</strong>Cada vez que pulses "Guardar .doc" se guardará aquí una versión.') + '</div>';
       libHintEl.textContent = 'Carpeta: ' + workFolder.name;
     }
@@ -3506,6 +3634,7 @@
     else if (act === 'imprimir') await openFolderFile(name, true);
     else if (act === 'usar') await useTemplate(name);
     else if (act === 'borrar-modelo') await deleteTemplate(name);
+    else if (act === 'versiones') { if (!versionesAbiertas.delete(name)) versionesAbiertas.add(name); renderLibrary(); }
   });
 
   async function chooseWorkFolder(){
@@ -3762,6 +3891,12 @@
       if (!ok) return;
     }
     try {
+      if (/\.docx$/i.test(name)) {
+        const res = await files.readExterno(name);
+        if (!(await cargarExterno(res))) return;
+        if (thenPrint) await runPrintFlow();
+        return;
+      }
       const result = await files.read('documento', name);
       if (!result.ok) throw new Error(result.error);
       const restored = restoreEditableFromExportedHtml(extractBodyFromDocText(result.text)).trim();
@@ -3780,6 +3915,62 @@
       await showNotice('No se pudo abrir el archivo "' + name + '": ' + err.message);
     }
   }
+
+  // Documento de fuera (Word .docx, .doc, .html o .txt) ya leído por main.js:
+  // se convierte a HTML editable y se carga. Devuelve true si se cargó.
+  async function cargarExterno(res){
+    if (!res || !res.ok) {
+      if (res && res.canceled) return false;
+      await showNotice(res && res.error === 'doc-binario'
+        ? 'Este .doc es del formato antiguo de Word (97-2003). Ábrelo en Word y guárdalo como .docx para poder abrirlo aquí.'
+        : 'No se pudo abrir el documento' + (res && res.error ? ': ' + res.error : '.'));
+      return false;
+    }
+    let html = '';
+    try {
+      if (res.tipo === 'docx') html = window.rcDocx.docxAHtml(res.docx);
+      else if (res.tipo === 'txt') html = window.rcDocx.textoAHtml(res.text);
+      else html = extractBodyFromDocText(res.text);
+    } catch (err) {
+      await showNotice('No se pudo leer "' + res.name + '": ' + err.message);
+      return false;
+    }
+    html = restoreEditableFromExportedHtml(html).trim();
+    if (!html) { await showNotice('"' + res.name + '" no tiene texto.'); return false; }
+    loadIntoEditor(html);
+    baseNameInput.value = res.name.replace(/\.(docx?|html?|txt)$/i, '').replace(/_(v\d+_)?\d{4}-\d{2}-\d{2}_\d{2}-\d{2}(-\d{2})?$/, '');
+    saveStatus.textContent = 'Documento "' + res.name + '" abierto.';
+    return true;
+  }
+
+  const btnAbrirDoc = document.getElementById('btnAbrirDoc');
+  btnAbrirDoc.hidden = !window.rcWord;
+  btnAbrirDoc.addEventListener('click', async () => {
+    if (hasContent && !(await showConfirmDialog('Esto reemplazará el documento que tienes abierto ahora. ¿Continuar?'))) return;
+    await cargarExterno(await window.rcWord.abrir());
+  });
+
+  // Guardar como Word (.docx): pregunta dónde (por defecto, la carpeta de trabajo).
+  const btnWord = document.getElementById('btnWord');
+  btnWord.hidden = !window.rcWord;
+  btnWord.addEventListener('click', async () => {
+    if (!hasContent) return;
+    deselectAllImages();
+    const pagina = medidasPx();
+    btnWord.disabled = true;
+    try {
+      const { cuerpo, imagenes } = await window.rcDocx.htmlADocx(buildExportHtml(), { anchoPx: Math.round(aPx(medidasPagina().w) - 2 * pagina.margen) });
+      const r = await window.rcWord.guardar({ name: baseNameInput.value.trim() || 'documento', cuerpo, imagenes, pageSize: paperSizeSelect.value, landscape: landscapeCheckbox.checked, margen: margenSelect.value });
+      if (r.ok) {
+        saveStatus.textContent = 'Guardado "' + r.name + '" (Word).';
+        await refreshWorkFolder();
+      } else if (!r.canceled) await showNotice('No se pudo guardar el documento de Word: ' + (r.error || ''));
+    } catch (err) {
+      await showNotice('No se pudo guardar el documento de Word: ' + err.message);
+    } finally {
+      btnWord.disabled = !hasContent;
+    }
+  });
 
   // ---------- Guardar como .doc ----------
   // Cada guardado crea una versión nueva con fecha y hora en el nombre.
@@ -3877,8 +4068,8 @@
   // HTML final del contrato (buildExportHtml ya resuelve los campos a
   // su valor y las imágenes a su posición, sin tocar el editor en
   // vivo) y se manda a main.js, que lo abre con el navegador
-  // predeterminado del sistema operativo. Desde ahí el usuario imprime
-  // con el propio diálogo del navegador (Ctrl+P).
+  // predeterminado del sistema operativo, donde se abre solo el
+  // diálogo de impresión.
   async function runPrintFlow(){
     if (!hasContent) {
       await showNotice('Primero carga el texto del contrato.');
@@ -3892,8 +4083,7 @@
 
     // Camino Electron: genera un archivo .html temporal con el
     // documento y lo abre con el navegador predeterminado del sistema
-    // (fuera de Electron). No se dispara ninguna impresión automática:
-    // el usuario ve el documento y decide cuándo imprimir desde ahí.
+    // (fuera de Electron), que abre directamente su diálogo de impresión.
     if (window.rcPrint && window.rcPrint.print) {
       btnPrint.disabled = true;
       try {
@@ -4503,13 +4693,75 @@
       if (filled) { refreshFieldsList(); markDirty(); }
       return filled;
     },
+    // Campos del documento: [{ label, value, count }] en orden de aparición.
+    campos(){
+      const grupos = new Map();
+      editor.querySelectorAll('.campo').forEach(s => {
+        const label = s.getAttribute('data-label') || 'Campo';
+        if (!grupos.has(label)) grupos.set(label, { label, value: s.getAttribute('data-value') || '', count: 0 });
+        grupos.get(label).count++;
+      });
+      return [...grupos.values()];
+    },
+    // Da a cada campo nombrado en valores su texto (también vacío).
+    rellenarCampos(valores){
+      let n = 0;
+      editor.querySelectorAll('.campo').forEach(span => {
+        const label = span.getAttribute('data-label') || 'Campo';
+        if (!Object.prototype.hasOwnProperty.call(valores, label)) return;
+        const value = String(valores[label] == null ? '' : valores[label]);
+        if ((span.getAttribute('data-value') || '') === value) return;
+        span.setAttribute('data-value', value);
+        renderFieldContent(span, label, value);
+        n++;
+      });
+      if (n) { refreshFieldsList(); markDirty(); programarPaginado(); }
+      return n;
+    },
+    // Inserta HTML (con campos) donde estaba el cursor, o al final.
+    insertHtml(html){
+      if (!hasContent) loadIntoEditor('<p><br></p>');
+      const temp = document.createElement('div');
+      temp.innerHTML = restoreEditableFromExportedHtml(stripDangerousTags(html));
+      const frag = document.createDocumentFragment();
+      const ultimo = temp.lastChild;
+      while (temp.firstChild) frag.appendChild(temp.firstChild);
+      let range = savedRange && editor.contains(savedRange.startContainer) ? savedRange.cloneRange() : null;
+      if (!range) { range = document.createRange(); range.selectNodeContents(editor); range.collapse(false); }
+      range.deleteContents();
+      range.insertNode(frag);
+      if (ultimo && ultimo.parentNode) {
+        const r = document.createRange();
+        r.setStartAfter(ultimo); r.collapse(true);
+        const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+        savedRange = r.cloneRange();
+      }
+      bindImageWrapperInteractions(editor);
+      refreshFieldsList(); refreshImagesList(); markDirty(); programarPaginado();
+    },
+    // HTML de lo seleccionado en el documento ('' si no hay selección).
+    seleccionHtml(){
+      const sel = window.getSelection();
+      if (!sel.rangeCount || sel.isCollapsed || !editor.contains(sel.getRangeAt(0).commonAncestorContainer)) return '';
+      const div = document.createElement('div');
+      div.appendChild(sel.getRangeAt(0).cloneContents());
+      limpiarPaginacion(div);
+      return div.innerHTML;
+    },
+    el: editor,
+    markDirty(){ markDirty(); programarPaginado(); },
+    getBaseName(){ return baseNameInput.value; },
+    refreshLibrary: refreshWorkFolder,
     setBaseName(name){ baseNameInput.value = name; },
     setStatus(text){ saveStatus.textContent = text; }
   };
 
 })();
 </script>
+<script src="docx.js"></script>
+<script src="guias-visado.js"></script>
 <script src="gestion.js"></script>
+<script src="documentos.js"></script>
 <script src="seguridad.js"></script>
 <script src="tour.js"></script>
 

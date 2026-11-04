@@ -33,7 +33,7 @@ contextBridge.exposeInMainWorld('rcPrint', {
 });
 
 // Carpeta de trabajo del redactor (documentos .doc y subcarpeta Modelos).
-// kind es 'documento' o 'modelo'; name, solo el nombre del archivo.
+// kind es 'documento', 'modelo', 'ficha' o 'clausula'; name, solo el nombre del archivo.
 contextBridge.exposeInMainWorld('rcFiles', {
   getFolder: () => ipcRenderer.invoke('rc-folder-get'),
   chooseFolder: () => ipcRenderer.invoke('rc-folder-choose'),
@@ -41,7 +41,17 @@ contextBridge.exposeInMainWorld('rcFiles', {
   list: () => ipcRenderer.invoke('rc-folder-list'),
   read: (kind, name) => ipcRenderer.invoke('rc-folder-read', kind, name),
   write: (kind, name, text, overwrite) => ipcRenderer.invoke('rc-folder-write', kind, name, text, !!overwrite),
-  trash: (kind, name) => ipcRenderer.invoke('rc-folder-trash', kind, name)
+  trash: (kind, name) => ipcRenderer.invoke('rc-folder-trash', kind, name),
+  // Un documento de la carpeta leído para convertirlo (.docx, .doc o .html).
+  readExterno: (name) => ipcRenderer.invoke('rc-folder-read-docx', name)
+});
+
+// Word (.docx): abrir cualquier documento con el diálogo del sistema y
+// guardar el del redactor ({ name, cuerpo, imagenes, pageSize, landscape, margen }).
+contextBridge.exposeInMainWorld('rcWord', {
+  abrir: () => ipcRenderer.invoke('rc-docx-open'),
+  guardar: (datos) => ipcRenderer.invoke('rc-docx-save', datos),
+  abrirUltimo: () => ipcRenderer.invoke('rc-docx-open-last')
 });
 
 // Expedientes de inquilinos: archivos en <carpeta de trabajo>/Expedientes/<folder>.

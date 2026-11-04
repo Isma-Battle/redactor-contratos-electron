@@ -14,7 +14,7 @@
 
   check('arranca en Resumen', document.body.dataset.activeView === 'resumen' && !$('[data-view="resumen"].view').hidden);
   check('acciones del redactor ocultas fuera del redactor', $('#btnSaveNow').offsetParent === null);
-  check('menú lateral visible con 16 vistas', document.querySelectorAll('.nav-item[data-view]').length === 16);
+  check('menú lateral visible con 17 vistas', document.querySelectorAll('.nav-item[data-view]').length === 17);
   // Redactor sin documento: pantalla de inicio en lugar de una página vacía
   $('.nav-item[data-view="redactor"]').click(); await wait();
   check('redactor sin documento: pantalla de inicio con 3 opciones', !$('#rdEmpty').hidden && $('#editor').hidden && document.querySelectorAll('[data-rd-start]').length === 3);
@@ -164,7 +164,8 @@
   await okNotice();
   check('selector de modelos abierto', $('#templatePickerOverlay').classList.contains('show') && $('#templatePickerList').textContent.includes('Contrato de prueba'));
   $('#templatePickerList [data-pick="tpl"]').click(); await wait(300);
-  const text = $('#editor').textContent;
+  for (let i = 0; i < 20 && document.body.dataset.activeView !== 'redactor'; i++) await wait(100);
+  const text =$('#editor').textContent;
   check('cambia al redactor', document.body.dataset.activeView === 'redactor');
   check('rellena nombre, cédula y apartamento', text.includes('Juan Pérez') && text.includes('001-1234567-3') && text.includes('3B'));
   check('rellena renta, fecha y arrendador', text.includes('RD$') && text.includes('1 de enero de 2026') && text.includes('María Gómez'));
@@ -244,7 +245,10 @@
   $('.nav-item[data-view="cobros"]').click(); await wait();
   check('cobros abre en el mes actual', $('#cobrosMes').value === mesActual);
   check('cuota del mes atrasada', $('#cobrosCuotas').textContent.includes('Juan Pérez') && $('#cobrosCuotas').textContent.includes('Atrasado'));
-  check('deuda acumulada de 10 meses', $('#cobrosCuotas').textContent.includes('250,000.00') && $('#cobrosCuotas').textContent.includes('10 meses'));
+  // El contrato de prueba empieza en enero de 2026: la deuda crece con cada mes que pasa.
+  const mesesDeuda = (hoy.getFullYear() - 2026) * 12 + hoy.getMonth() + 1;
+  const montoTexto = (n) => n.toLocaleString(undefined, { minimumFractionDigits:2, maximumFractionDigits:2 });
+  check('deuda acumulada de ' + mesesDeuda + ' meses', $('#cobrosCuotas').textContent.includes(montoTexto(mesesDeuda * 25000)) && $('#cobrosCuotas').textContent.includes(mesesDeuda + ' meses'));
   check('menú marca 1 contrato atrasado', $('[data-count="atrasados"]').textContent === '1');
   $('#cobrosCuotas [data-act="pagar"]').click(); await wait();
   check('pago propone el saldo', $('#mf-monto').value === '25000' && $('#mf-periodo').value === mesActual);
@@ -601,7 +605,11 @@
   // Más dinero que deuda: avisa antes de registrarlo como adelantado
   set('cobrosMes', '2026-09'); await wait();
   filaJuan().querySelector('[data-act="pagar"]').click(); await wait();
-  set('mf-monto', '20000'); await wait();
+  // Lo que se debe de septiembre en adelante depende de la fecha: se mide con un
+  // monto enorme y se pagan 5,000 más de eso.
+  set('mf-monto', '10000000'); await wait();
+  const sobraEnorme = Number((($('#pagoReparto').textContent.match(/sobran RD\$ ([\d,]+\.\d\d)/) || [])[1] || '0').replace(/,/g, ''));
+  set('mf-monto', String(Math.round((10000000 - sobraEnorme + 5000) * 100) / 100)); await wait();
   check('el reparto avisa del sobrante', $('#pagoReparto').textContent.includes('sobran RD$ 5,000.00'));
   $('#mgmtForm').requestSubmit(); await wait(300);
   check('pide confirmar el pago mayor que la deuda', (noticeText() || '').includes('sobran RD$ 5,000.00'));
@@ -832,6 +840,28 @@
   $('.nav-item[data-view="cobros"]').click(); await wait();
   set('cobrosMes', mesActual); await wait();
   $('#cobrosPagos [data-act="recibo"]').click(); await wait(400);
+  // Datos para la concordancia en los documentos: sexo, estado civil, abogado
+  const editarInquilino = async (nombre, datos) => {
+    $('.nav-item[data-view="inquilinos"]').click(); await wait();
+    [...document.querySelectorAll('#tableInquilinos [data-act="ver-inquilino"]')].find(b => b.textContent === nombre).click(); await wait();
+    $('#tenantDetailEdit').click(); await wait();
+    Object.entries(datos).forEach(([k, v]) => set('mf-' + k, v));
+    await submit();
+    if ($('#tenantDetailOverlay').classList.contains('show')) { $('#tenantDetailClose').click(); await wait(); }
+  };
+  await editarInquilino('Juan Pérez', { sexo:'M', estadoCivil:'Casado/a' });
+  await editarInquilino('Ana Rodríguez', { sexo:'F', nacionalidad:'Dominicana', estadoCivil:'Casado/a' });
+  $('.nav-item[data-view="propietarios"]').click(); await wait();
+  [...document.querySelectorAll('#tablePropietarios tbody tr')].find(tr => tr.textContent.includes('María Gómez')).querySelector('[data-act="editar-propietario"]').click(); await wait();
+  check('propietario: persona o empresa y representante', [...$('#mf-sexo').options].map(o => o.value).join(',') === ',M,F,E' && !!$('#mf-representante'));
+  set('mf-sexo', 'F');
+  await submit();
+  $('.nav-item[data-view="configuracion"]').click(); await wait(300);
+  [['abogadoNombre', 'Carmen Díaz'], ['abogadoSexo', 'F'], ['abogadoCedula', '001-0000001-2'], ['abogadoMatricula', '1234-567-89'], ['abogadoDomicilio', 'Av. Lincoln 100, Santo Domingo']].forEach(([k, v]) => {
+    const el = document.querySelector('[data-ajuste="' + k + '"]'); el.value = v; el.dispatchEvent(new Event('change', { bubbles:true }));
+  });
+  await wait(400);
+
   // Recordatorio con la firma configurada
   $('.nav-item[data-view="contratos"]').click(); await wait();
   const conDeuda = [...document.querySelectorAll('#tableContratos [data-act="recordar"]')][0];
@@ -845,7 +875,11 @@
   const deudor = filaDeudor.querySelector('[data-act="ver-inquilino"]').textContent;
   check('contrato con atraso: "Abrir caso de cobro…" en su menú', !!filaDeudor.querySelector('.row-menu [data-act="abrir-caso"]'));
   filaDeudor.querySelector('.row-menu [data-act="abrir-caso"]').click(); await wait(300);
-  check('formulario del caso con el contrato elegido', $('#mgmtFormTitle').textContent === 'Nuevo caso de cobro' && $('#mf-contratoId').selectedOptions[0].textContent.includes(deudor) && $('#mf-contratoId').selectedOptions[0].textContent.includes('debe'));
+  const opcionesProceso = () => [...$('#mf-tipo').options].map(o => o.value);
+  check('desde un contrato se elige el proceso (solo los de un contrato)', $('#mgmtFormTitle').textContent === 'Nuevo caso' && $('#mf-tipo').value === 'cobro-desalojo' &&
+    ['desahucio', 'embargo-conservatorio', 'deposito', 'cheque', 'cobro-pesos'].every(v => opcionesProceso().includes(v)) && !opcionesProceso().includes('transferencia') && !opcionesProceso().includes('intrusos'));
+  await submit(); await wait(200);
+  check('formulario del caso con el contrato elegido', $('#mgmtFormTitle').textContent === 'Nuevo caso: Cobro de alquileres y desalojo' && $('#mf-contratoId').selectedOptions[0].textContent.includes(deudor) && $('#mf-contratoId').selectedOptions[0].textContent.includes('debe'));
   set('mf-tribunal', 'Juzgado de Paz de la Primera Circunscripción');
   set('mf-numeroExpediente', '034-2026-00123');
   set('mf-alguacil', 'Pedro Ministerial');
@@ -853,7 +887,7 @@
   const casoTxt = () => $('#casoBody').textContent;
   check('al crearlo se abre la ficha del caso', $('#casoOverlay').classList.contains('show') && casoTxt().includes(deudor) && casoTxt().includes('034-2026-00123'));
   check('empieza en "Intimación de pago" con 5 requisitos', $('.caso-etapas li.actual').textContent.includes('Intimación') && document.querySelectorAll('.caso-reqs li').length === 5 && casoTxt().includes('0/5'));
-  check('el historial anota la deuda al abrir', casoTxt().includes('Caso abierto. Deuda: RD$'));
+  check('el historial anota la deuda al abrir', casoTxt().includes('Caso abierto: Cobro de alquileres y desalojo. Deuda: RD$'));
   document.querySelector('.caso-reqs input[type="checkbox"]').click(); await wait(300);
   check('marcar un requisito', casoTxt().includes('1/5') && document.querySelector('.caso-reqs li').classList.contains('hecho'));
   $('#casoReqTexto').value = 'Copia de la cédula del inquilino';
@@ -870,21 +904,127 @@
   check('etapa actual: Demanda, con su anotación', $('.caso-etapas li.actual').textContent.includes('Demanda') && document.querySelectorAll('.caso-etapas li.hecha').length === 1 && casoTxt().includes('Etapa: Demanda. Demanda depositada.'));
   check('la audiencia queda en las fechas del caso', casoTxt().includes('Audiencia de conocimiento') && casoTxt().includes('09:30'));
   // Acto con los datos del caso
-  window.rcEditor.loadHtml('<p>Intimamos a <span class="campo" contenteditable="false" data-label="Nombre del inquilino" data-value="">[Nombre del inquilino]</span> a pagar <span class="campo" contenteditable="false" data-label="Deuda en letras" data-value="">[Deuda en letras]</span> por <span class="campo" contenteditable="false" data-label="Meses adeudados" data-value="">[Meses adeudados]</span> (<span class="campo" contenteditable="false" data-label="Detalle de la deuda" data-value="">[Detalle de la deuda]</span>). Tribunal: <span class="campo" contenteditable="false" data-label="Juzgado" data-value="">[Juzgado]</span>, expediente <span class="campo" contenteditable="false" data-label="Número de expediente" data-value="">[Número de expediente]</span>. Alquiler: <span class="campo" contenteditable="false" data-label="Monto del alquiler en letras" data-value="">[x]</span>.</p>');
+  const campoHtml = (l) => '<span class="campo" contenteditable="false" data-label="' + l + '" data-value="">[' + l + ']</span>';
+  const camposNuevos = ['Generales del inquilino', 'Tratamiento del inquilino', 'El inquilino', 'Domiciliado (inquilino)', 'Nacionalidad del inquilino', 'Estado civil del inquilino',
+    'Todos los inquilinos', 'Generales del propietario', 'El arrendador', 'Generales del abogado', 'Tratamiento del abogado', 'Matrícula del abogado',
+    'Inquilino: obligado/obligada', 'Propietario: obligado/obligada', 'Fiador: obligado/obligada', 'Fecha de inicio en letras', 'Fecha de hoy en letras', 'Duración en letras',
+    'Día de pago en letras', 'Moneda', 'Tipo de inmueble', 'Nombre del inquilino en mayúsculas', 'Campo inventado/sin persona'];
+  window.rcEditor.loadHtml(camposNuevos.map(l => '<p>' + campoHtml(l) + '</p>').join('') + '<p>Intimamos a <span class="campo" contenteditable="false" data-label="Nombre del inquilino" data-value="">[Nombre del inquilino]</span> a pagar <span class="campo" contenteditable="false" data-label="Deuda en letras" data-value="">[Deuda en letras]</span> por <span class="campo" contenteditable="false" data-label="Meses adeudados" data-value="">[Meses adeudados]</span> (<span class="campo" contenteditable="false" data-label="Detalle de la deuda" data-value="">[Detalle de la deuda]</span>). Tribunal: <span class="campo" contenteditable="false" data-label="Juzgado" data-value="">[Juzgado]</span>, expediente <span class="campo" contenteditable="false" data-label="Número de expediente" data-value="">[Número de expediente]</span>. Alquiler: <span class="campo" contenteditable="false" data-label="Monto del alquiler en letras" data-value="">[x]</span>.</p>');
   $('#casoRedactar').click(); await wait(400);
   check('"Redactar acto" abre el selector de modelos del caso', $('#templatePickerOverlay').classList.contains('show') && $('#templatePickerSub').textContent.startsWith('Acto del caso de'));
   document.querySelector('[data-pick="current"]').click(); await wait(500);
   const valorCampo = (label) => ($('#editor .campo[data-label="' + label + '"]') || {}).textContent || '';
-  check('el acto se rellena con la deuda en letras', /^[A-ZÁÉÍÓÚÑ ]+ PESOS DOMINICANOS CON \d\d\/100 \(RD\$ [\d,]+\.\d\d\)$/.test(valorCampo('Deuda en letras')));
+  check('el acto se rellena con la deuda en letras', /^[A-ZÁÉÍÓÚÑ ]+ PESOS DOMINICANOS( CON \d\d\/100)? \(RD\$[\d,]+\.\d\d\)$/.test(valorCampo('Deuda en letras')));
   check('y con meses, tribunal (por alias) y expediente', /\d+ mes/.test(valorCampo('Meses adeudados')) && valorCampo('Detalle de la deuda').length > 4 &&
     valorCampo('Juzgado') === 'Juzgado de Paz de la Primera Circunscripción' && valorCampo('Número de expediente') === '034-2026-00123');
-  check('monto en letras correcto', valorCampo('Monto del alquiler en letras') === 'VEINTE MIL PESOS DOMINICANOS CON 00/100 (RD$ 20,000.00)');
+  check('monto en letras correcto', valorCampo('Monto del alquiler en letras') === 'VEINTE MIL PESOS DOMINICANOS (RD$20,000.00)');
+  // Concordancia de género: singular o plural según los inquilinos del contrato
+  const varios = valorCampo('Todos los inquilinos').includes(' y ');
+  const vc = valorCampo;
+  check('tratamiento y rol del inquilino concuerdan (' + vc('Tratamiento del inquilino') + ')', varios
+    ? vc('Tratamiento del inquilino') === 'los señores' && vc('El inquilino') === 'los inquilinos' && vc('Domiciliado (inquilino)') === 'domiciliados' && vc('Inquilino: obligado/obligada') === 'obligados'
+    : vc('Tratamiento del inquilino') === 'el señor' && vc('El inquilino') === 'el inquilino' && vc('Domiciliado (inquilino)') === 'domiciliado' && vc('Inquilino: obligado/obligada') === 'obligado');
+  check('nacionalidad y estado civil en su género (' + vc('Nacionalidad del inquilino') + ', ' + vc('Estado civil del inquilino') + ')', varios
+    ? vc('Nacionalidad del inquilino') === 'dominicanos' && vc('Estado civil del inquilino') === 'casados'
+    : vc('Nacionalidad del inquilino') === 'dominicano' && vc('Estado civil del inquilino') === 'casado');
+  check('generales del inquilino', /^el señor JUAN PÉREZ, dominicano, mayor de edad, casado, .*portador de la cédula de identidad y electoral No\. 001-?1234567-?3/.test(vc('Generales del inquilino')) &&
+    (!varios || /; y la señora ANA RODRÍGUEZ, dominicana, mayor de edad, casada/.test(vc('Generales del inquilino'))));
+  check('propietaria: generales y "la arrendadora"', vc('Generales del propietario').startsWith('la señora MARÍA GÓMEZ') && vc('El arrendador') === 'la arrendadora' && vc('Propietario: obligado/obligada') === 'obligada');
+  check('abogada desde Configuración', vc('Generales del abogado') === 'la Licenciada CARMEN DÍAZ, abogada de los tribunales de la República, portadora de la cédula de identidad y electoral No. 001-0000001-2, matriculada en el Colegio de Abogados de la República Dominicana con el No. 1234-567-89, con estudio profesional abierto en Av. Lincoln 100, Santo Domingo' &&
+    vc('Tratamiento del abogado') === 'la Licda.' && vc('Matrícula del abogado') === '1234-567-89');
+  check('sin fiador o sin su sexo: el campo queda pendiente', $('#editor .campo[data-label="Fiador: obligado/obligada"]').getAttribute('data-value') === '');
+  check('campo libre sin persona conocida: pendiente', $('#editor .campo[data-label="Campo inventado/sin persona"]').getAttribute('data-value') === '');
+  check('fechas y plazos en letras', /^(a los [a-záéíóúñ ]+ \(\d+\) días|al primer \(1er\.\) día) del mes de [a-z]+ del año dos mil [a-záéíóúñ ]+ \(\d{4}\)$/.test(vc('Fecha de hoy en letras')) &&
+    /^(a los|al primer)/.test(vc('Fecha de inicio en letras')) && /^[a-záéíóúñ ]+ \(\d+\) (año|años|mes|meses)$/.test(vc('Duración en letras')) && /\(\d+(ro\.)?\)$/.test(vc('Día de pago en letras')));
+  check('moneda, tipo de inmueble y nombre en mayúsculas', vc('Moneda') === 'pesos dominicanos' && vc('Tipo de inmueble') === 'apartamento' && vc('Nombre del inquilino en mayúsculas') === 'JUAN PÉREZ');
   check('el acto no se asocia al documento del contrato', $('#contractLinkBar').hidden && $('#baseName').value.startsWith('acto_'));
   // Contratos y ficha del inquilino muestran el caso
   $('.nav-item[data-view="contratos"]').click(); await wait();
   const filaCaso = [...document.querySelectorAll('#tableContratos tbody tr')].find(tr => tr.textContent.includes('En caso: Demanda'));
-  check('el contrato indica la etapa del caso', !!filaCaso && !!filaCaso.querySelector('.row-menu [data-act="ver-caso"]') && !filaCaso.querySelector('.row-menu [data-act="abrir-caso"]'));
-  check('contador de casos abiertos en el menú', $('[data-count="casosAbiertos"]').textContent === '1');
+  check('el contrato indica la etapa del caso', !!filaCaso && !!filaCaso.querySelector('.row-menu [data-act="ver-caso"]') && !!filaCaso.querySelector('.row-menu [data-act="abrir-caso"]'));
+
+  // ---------- Clientes y otros procesos ----------
+  $('.nav-item[data-view="clientes"]').click(); await wait();
+  check('Clientes: vacío, ofrece crear', $('#tableClientes').textContent.includes('Todavía no hay clientes'));
+  $('[data-view="clientes"] [data-new="cliente"]').click(); await wait();
+  set('mf-nombre', 'Rosa Herrera'); set('mf-sexo', 'F'); set('mf-telefono', '809-555-2222'); set('mf-direccion', 'Calle 8, Santiago');
+  await submit();
+  const filaRosa = () => [...document.querySelectorAll('#tableClientes tbody tr')].find(tr => tr.textContent.includes('Rosa Herrera'));
+  check('cliente creado', !!filaRosa() && filaRosa().textContent.includes('Ninguno'));
+  filaRosa().querySelector('[data-act="caso-cliente"]').click(); await wait();
+  check('desde un cliente: solo procesos de clientes', opcionesProceso().includes('herederos') && opcionesProceso().includes('cheque') && !opcionesProceso().includes('desahucio') && !opcionesProceso().includes('cobro-desalojo'));
+  set('mf-tipo', 'herederos'); await submit(); await wait(200);
+  check('formulario propio del proceso', $('#mgmtFormTitle').textContent === 'Nuevo caso: Determinación de herederos y partición' && !$('#mf-contratoId') &&
+    $('#mf-clienteId').selectedOptions[0].textContent === 'Rosa Herrera' && !!$('#mf-inmueble') && !$('#mf-monto'));
+  set('mf-inmueble', 'Parcela 123, D.C. 5, Santiago'); set('mf-tribunal', 'Tribunal de Tierras de Santiago');
+  await submit(); await wait(300);
+  check('ficha con las etapas y requisitos del proceso', $('#casoOverlay').classList.contains('show') && $('.caso-etapas li.actual').textContent.includes('Documentos') &&
+    document.querySelectorAll('.caso-etapas li').length === 6 && casoTxt().includes('Acta de defunción') && casoTxt().includes('Parcela 123') && casoTxt().includes('Rosa Herrera'));
+  document.querySelector('.caso-etapas [data-id="declaracion-sucesoral"]').click(); await wait();
+  check('pasar de etapa con su nombre', $('#mgmtFormTitle').textContent === 'Pasar a: Declaración sucesoral (DGII)');
+  await submit(); await wait(300);
+  check('etapa actual del proceso', $('.caso-etapas li.actual').textContent.includes('Declaración sucesoral'));
+  // Contrato de servicios y honorarios del caso
+  check('el caso trae su contrato y honorarios', casoTxt().includes('Contrato y honorarios') && casoTxt().includes('Sin redactar') && casoTxt().includes('Honorarios sin acordar'));
+  document.querySelector('#casoBody [data-act="caso-honorarios"]').click(); await wait();
+  set('mf-tipo', 'fijo'); set('mf-monto', '50000'); set('mf-moneda', 'RD$');
+  await submit(); await wait(300);
+  check('honorarios fijos acordados', casoTxt().includes('RD$ 50,000.00') && casoTxt().includes('pendiente RD$ 50,000.00'));
+  document.querySelector('#casoBody [data-act="caso-pago-honorarios"]').click(); await wait();
+  check('el pago propone lo pendiente', $('#mf-monto').value === '50000');
+  set('mf-monto', '20000'); set('mf-nota', 'Anticipo');
+  await submit(); await wait(300);
+  check('pago de honorarios con recibo y saldo', casoTxt().includes('Recibo No. 0000') && casoTxt().includes('pendiente RD$ 30,000.00') && casoTxt().includes('Pago de honorarios: RD$ 20,000.00 (Anticipo)'));
+  document.querySelector('#casoBody [data-act="caso-recibo-honorarios"]').click(); await wait(400);
+  // Redactar el contrato de servicios: misma barra del redactor que los contratos de alquiler
+  document.querySelector('#casoBody [data-act="caso-contrato"]').click(); await wait(400);
+  check('redactar el contrato de servicios abre el selector de modelos', $('#templatePickerOverlay').classList.contains('show') && $('#templatePickerSub').textContent.startsWith('Contrato de servicios de Rosa Herrera'));
+  document.querySelector('[data-pick="blank"]').click(); await wait(300);
+  if ((noticeText() || '').includes('reemplazará')) { await okNotice(); await wait(400); }
+  check('barra del redactor vinculada al caso', !$('#contractLinkBar').hidden && $('#contractLinkText').textContent.startsWith('Contrato de servicios: Rosa Herrera') && $('#baseName').value.startsWith('contrato_servicios_Rosa_Herrera'));
+  window.rcEditor.loadHtml('<p>' + ['Generales del cliente', 'Honorarios', 'Honorarios en letras'].map(campoHtml).join(' — ') + '</p>');
+  $('#btnLinkFill').click(); await wait(300); await okNotice();
+  check('el contrato se rellena con los honorarios', valorCampo('Honorarios') === 'RD$ 50,000.00' && valorCampo('Honorarios en letras') === 'CINCUENTA MIL PESOS DOMINICANOS (RD$50,000.00)' && valorCampo('Generales del cliente').startsWith('la señora ROSA HERRERA'));
+  $('#btnLinkSave').click(); await wait(300);
+  for (let i = 0; i < 40 && !$('#saveStatus').textContent.includes('PDF'); i++) await wait(100);
+  check('guardado en el caso y su PDF en el expediente de la clienta', $('#saveStatus').textContent.includes('Contrato de servicios guardado') && $('#saveStatus').textContent.includes('PDF en el expediente'));
+  $('#btnLinkClose').click(); await wait();
+  $('.nav-item[data-view="casos"]').click(); await wait();
+  [...document.querySelectorAll('#tableCasos tbody tr')].find(tr => tr.textContent.includes('Rosa Herrera')).querySelector('[data-act="ver-caso"]').click(); await wait(300);
+  check('el caso muestra el contrato redactado', casoTxt().includes('Redactado') && casoTxt().includes('sin firmar') && !!$('#casoBody [data-act="caso-contrato-pdf"]'));
+  document.querySelector('#casoBody [data-act="caso-subir-firmado"]').click(); await wait(800);
+  check('contrato de servicios firmado', casoTxt().includes('Firmado ✓') && casoTxt().includes('Contrato de servicios firmado subido'));
+  // Acto del caso de un cliente: se rellenan los datos del cliente y del caso, no los de un contrato
+  window.rcEditor.loadHtml('<p>' + ['Generales del cliente', 'Inmueble del caso', 'Cliente: requeriente/requeriente', 'Nombre del inquilino'].map(campoHtml).join(' ') + '</p>');
+  $('#casoRedactar').click(); await wait(400);
+  check('"Redactar acto" también para clientes', $('#templatePickerOverlay').classList.contains('show') && $('#templatePickerSub').textContent.includes('Rosa Herrera'));
+  document.querySelector('[data-pick="current"]').click(); await wait(500);
+  check('acto con los datos del cliente y del caso', valorCampo('Generales del cliente') === 'la señora ROSA HERRERA, mayor de edad, domiciliada y residente en Calle 8, Santiago' &&
+    valorCampo('Inmueble del caso') === 'Parcela 123, D.C. 5, Santiago' && $('#editor .campo[data-label="Nombre del inquilino"]').getAttribute('data-value') === '');
+  // Cheque sin fondos desde Casos: cliente, contraparte y monto
+  $('.nav-item[data-view="casos"]').click(); await wait();
+  $('[data-view="casos"] [data-new="caso"]').click(); await wait();
+  set('mf-tipo', 'cheque'); await submit(); await wait(200);
+  check('proceso de contrato o cliente: ofrece los dos', !!$('#mf-contratoId') && !!$('#mf-clienteId') && !!$('#mf-monto') && !!$('#mf-contraparte'));
+  await submit(); await wait(200);
+  check('pide el contrato o el cliente', (noticeText() || '').includes('Elige el contrato o el cliente'));
+  await okNotice();
+  set('mf-clienteId', [...$('#mf-clienteId').options].find(o => o.textContent === 'Rosa Herrera').value);
+  set('mf-contraparte', 'Carlos Méndez'); set('mf-monto', '15000');
+  await submit(); await wait(300);
+  check('cheque sin fondos: sus etapas', $('.caso-etapas li.actual').textContent.includes('Protesto') && casoTxt().includes('Carlos Méndez'));
+  $('#casoClose').click(); await wait();
+  set('filterCasosTipo', 'cheque'); await wait();
+  const filasCasos = () => [...document.querySelectorAll('#tableCasos tbody tr')];
+  check('filtro por proceso y monto reclamado', filasCasos().length === 1 && filasCasos()[0].textContent.includes('Rosa Herrera vs. Carlos Méndez') &&
+    filasCasos()[0].textContent.includes('15,000.00') && filasCasos()[0].textContent.includes('Reclamado'));
+  set('filterCasosTipo', ''); await wait();
+  $('.nav-item[data-view="clientes"]').click(); await wait();
+  check('el cliente muestra sus casos abiertos y lo que debe de honorarios', filaRosa().textContent.includes('2 abiertos') && filaRosa().textContent.includes('30,000.00'));
+  filaRosa().querySelector('.row-menu [data-act="borrar-cliente"]').click(); await wait();
+  check('no se elimina un cliente con casos', (noticeText() || '').includes('2 casos'));
+  await okNotice();
+  check('contador de casos abiertos en el menú (desalojo, herencia y cheque)', $('[data-count="casosAbiertos"]').textContent === '3');
   // Resumen: la audiencia de los próximos días
   $('.nav-item[data-view="resumen"]').click(); await wait();
   check('el Resumen avisa de la audiencia', $('#dashAlerts').textContent.includes('Audiencia de conocimiento') && $('#dashAlerts').textContent.includes('En 2 días'));
@@ -921,7 +1061,7 @@
   check('cerrar el caso con su resultado', casoTxt().includes('Cerrado el') && casoTxt().includes('Acuerdo de pago') && $('#casoCerrar').textContent === 'Reabrir caso' && document.querySelectorAll('.caso-etapas button:not([disabled])').length === 0);
   check('sus fechas pendientes se dan por hechas', !document.querySelector('#casoBody .ag-item:not(.hecho)'));
   $('#casoClose').click(); await wait();
-  check('sin casos abiertos en el menú', $('[data-count="casosAbiertos"]').textContent === '');
+  check('al cerrarlo quedan los dos de la clienta', $('[data-count="casosAbiertos"]').textContent === '2');
 
   // ---------- Búsqueda global (Ctrl+K) ----------
   document.dispatchEvent(new KeyboardEvent('keydown', { key:'k', ctrlKey:true, bubbles:true })); await wait();
@@ -993,7 +1133,46 @@
     filaAtrasado().textContent.includes('Enviado por correo y WhatsApp ✓'));
   $('#loteTodos').click(); await wait(400);
   check('una segunda vez no repite envíos', $('#loteGuia').hidden && !$('#loteEstado').textContent.includes('enviado'));
+
+  // Envío rápido: avisos a todos los inquilinos activos, con plantilla propia
+  set('loteDestino', 'activos'); await wait();
+  const activosLote = filasLote().length;
+  check('destinatarios: todos los inquilinos con contrato activo', activosLote >= 1 && $('#loteSub').textContent.includes('con contrato activo') && filasLote().some(f => f.textContent.includes('al día') || f.textContent.includes('debe')));
+  check('la plantilla de avisos es otra', $('#lotePlantilla').value.includes('(Escriba aquí su aviso.)'));
+  $('#lotePlantilla').value = 'Hola {primer_nombre}: el agua se cortará el lunes en {edificio}. ';
+  $('#lotePlantilla').setSelectionRange($('#lotePlantilla').value.length, $('#lotePlantilla').value.length);
+  document.querySelector('#loteVariables [data-var="firma"]').click(); await wait(600);
+  check('las variables se insertan con un clic y la plantilla se guarda', $('#lotePlantilla').value.endsWith('{firma}') && !$('#lotePlantillaPor').hidden);
+  filasLote()[0].querySelector('[data-lote="ver"]').click(); await wait();
+  check('el mensaje se rellena con los datos de cada uno', /^Hola [^\s{]+: el agua se cortará el lunes en Residencial Las Palmas\. /.test($('#reminderText').value) && !$('#reminderText').value.includes('{'));
+  $('#reminderClose').click(); await wait();
+  // WhatsApp con la app (sin páginas intermedias) y S para saltar
   $('#loteClose').click(); await wait();
+  $('.nav-item[data-view="configuracion"]').click(); await wait(300);
+  const modoWa = document.querySelector('[data-ajuste="whatsappModo"]');
+  modoWa.value = 'app'; modoWa.dispatchEvent(new Event('change', { bubbles:true })); await wait(300);
+  $('.nav-item[data-view="cobros"]').click(); await wait();
+  $('#btnLote').click(); await wait();
+  check('recuerda el destinatario elegido', $('#loteDestino').value === 'activos');
+  $('#loteWaTambien').checked = true;
+  $('#loteTodos').click(); await wait(800);
+  const colaWa = parseInt(($('#loteGuiaPaso').textContent.match(/de (\d+)/) || [])[1] || '0', 10);
+  check('envío guiado de avisos (también a quien recibió correo)', !$('#loteGuia').hidden && colaWa >= 1);
+  // S salta a todos sin abrir nada; al volver a "Enviar a todos" siguen pendientes
+  for (let i = 0; i < colaWa; i++) { document.body.dispatchEvent(new KeyboardEvent('keydown', { key:'s', bubbles:true })); await wait(200); }
+  check('S salta sin abrir WhatsApp', $('#loteGuia').hidden && $('#loteEstado').textContent.includes('0 WhatsApp abiertos'));
+  $('#loteTodos').click(); await wait(800);
+  check('los saltados siguen pendientes', !$('#loteGuia').hidden && $('#loteGuiaPaso').textContent === 'WhatsApp 1 de ' + colaWa);
+  for (let i = 0; i < colaWa; i++) { document.body.dispatchEvent(new KeyboardEvent('keydown', { key:'Enter', bubbles:true })); await wait(250); }
+  check('Enter abre cada chat y al terminar, el resumen', $('#loteGuia').hidden && $('#loteEstado').textContent.startsWith('Listo') &&
+    $('#loteEstado').textContent.includes(colaWa + (colaWa === 1 ? ' WhatsApp abierto' : ' WhatsApp abiertos')));
+  $('#loteWaTambien').checked = false;
+  $('#lotePlantillaPor').click(); await wait(300);
+  check('"Restablecer" vuelve a la plantilla de siempre', $('#lotePlantilla').value.includes('(Escriba aquí su aviso.)') && $('#lotePlantillaPor').hidden);
+  set('loteDestino', 'atrasados'); await wait();
+  $('#loteClose').click(); await wait();
+  $('.nav-item[data-view="configuracion"]').click(); await wait(300);
+  modoWa.value = 'wame'; modoWa.dispatchEvent(new Event('change', { bubbles:true })); await wait(300);
 
   // ---------- Aumento anual ----------
   const masUnMes = (p) => { const [y, m] = p.split('-').map(Number); const d = new Date(y, m, 1); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
@@ -1294,6 +1473,245 @@
   check('campo nuevo con la fuente y el tamaño del texto', getComputedStyle(campoF()).fontFamily === getComputedStyle(fontF).fontFamily && getComputedStyle(campoF()).fontSize === getComputedStyle(fontF).fontSize);
   document.querySelector('[data-lib-tab="documentos"]').click(); await wait();
 
+  // ---------- Redactor: modelos de ejemplo, rellenar campos, fichas, cláusulas, buscar y Word ----------
+  const rl = (label) => document.querySelector('#rellenarOverlay [data-campo="' + label + '"]');
+  const setRl = (label, v) => { const i = rl(label); i.value = v; i.dispatchEvent(new Event('input', { bubbles: true })); };
+  const edTxt = () => $('#editor').textContent;
+  document.querySelector('[data-lib-tab="modelos"]').click(); await wait();
+  $('#folderFilesList [data-lib="paquetes"]').click(); await wait();
+  check('modelos de ejemplo: paquete de venta de motores', $('#paquetesOverlay').classList.contains('show') && $('#paquetesOverlay').textContent.includes('Venta de motores') && $('#paquetesOverlay').textContent.includes('Carta de saldo'));
+  document.querySelector('[data-paquete="motores"]').click(); await wait(800);
+  check('agrega los 6 modelos', (noticeText() || '').includes('Se agregaron 6 modelos'));
+  await okNotice();
+  const grupos = [...document.querySelectorAll('#folderFilesList .lib-grupo')].map(g => g.textContent);
+  check('modelos agrupados por categoría', grupos.includes('Motores') && $('#folderFilesList').textContent.includes('Contrato de venta a plazos'));
+  $('#folderFilesList [data-lib="paquetes"]').click(); await wait();
+  document.querySelector('[data-paquete="motores"]').click(); await wait(600);
+  check('no duplica modelos ya agregados', (noticeText() || '').includes('ya estaban'));
+  await okNotice();
+  document.querySelector('[data-lib="usar"][data-name="Motores - Contrato de venta a plazos.html"]').click(); await wait();
+  if ((noticeText() || '').includes('reemplazará')) { await okNotice(); await wait(300); }
+  check('modelo de venta a plazos abierto', edTxt().includes('RESERVA DE PROPIEDAD') && !!$('#editor .campo[data-label="Chasis del vehículo"]'));
+  // Rellenar campos en un formulario
+  document.querySelector('[data-lib-tab="campos"]').click(); await wait();
+  $('#btnRellenarCampos').click(); await wait(400);
+  const leyendas = [...document.querySelectorAll('#rellenarOverlay legend')].map(l => l.firstChild.textContent.trim());
+  check('formulario agrupado por persona y vehículo', $('#rellenarOverlay').classList.contains('show') && ['Vendedor', 'Comprador', 'Fiador', 'Vehículo', 'Otros datos'].every(g => leyendas.includes(g)));
+  check('"en letras" se calcula solo (no se pide)', !rl('Precio de venta en letras') && !!rl('Precio de venta') && rl('Fecha del primer pago').type === 'date');
+  setRl('Nombre del comprador', 'Pedro Martínez'); setRl('Documento del comprador', '001-0000000-1'); setRl('Domicilio del comprador', 'Calle 3, Santiago');
+  setRl('Marca del vehículo', 'Honda'); setRl('Modelo del vehículo', 'XR150L'); setRl('Chasis del vehículo', 'ABC123');
+  setRl('Precio de venta', '125000'); setRl('Inicial', '25000'); setRl('Saldo a financiar', '100000'); setRl('Cantidad de cuotas', '12'); setRl('Monto de la cuota', '8333.33');
+  setRl('Fecha del documento', '2026-11-02'); setRl('Fecha del primer pago', '2026-12-02'); setRl('Ciudad', 'Santiago');
+  check('vista previa del monto en letras', document.querySelector('#rellenarOverlay [data-derivado="Precio de venta en letras"]').textContent.includes('CIENTO VEINTICINCO MIL PESOS DOMINICANOS (RD$125,000.00)'));
+  $('#rellenarForm').requestSubmit(); await wait(300);
+  check('campos rellenados con montos y fechas en letras', !$('#rellenarOverlay').classList.contains('show') &&
+    valorCampo('Precio de venta en letras') === 'CIENTO VEINTICINCO MIL PESOS DOMINICANOS (RD$125,000.00)' && valorCampo('Cantidad de cuotas en letras') === 'DOCE (12)' &&
+    valorCampo('Monto de la cuota en letras') === 'OCHO MIL TRESCIENTOS TREINTA Y TRES PESOS DOMINICANOS CON 33/100 (RD$8,333.33)' &&
+    valorCampo('Fecha del documento en letras') === 'a los dos (2) días del mes de noviembre del año dos mil veintiséis (2026)' && valorCampo('Fecha del primer pago') === '2 de diciembre de 2026');
+  // Ficha del comprador
+  $('#btnRellenarCampos').click(); await wait(400);
+  check('el formulario muestra lo ya rellenado', rl('Nombre del comprador').value === 'Pedro Martínez' && rl('Fecha del primer pago').value === '2026-12-02');
+  const legComprador = [...document.querySelectorAll('#rellenarOverlay legend')].find(l => l.textContent.startsWith('Comprador'));
+  legComprador.querySelector('[data-guardar-ficha]').click(); await wait();
+  check('guardar ficha propone un nombre', $('#rcPromptOverlay').classList.contains('show') && $('#rcPromptInput').value === 'Comprador - Pedro Martínez');
+  $('#rcPromptOk').click(); await wait(600);
+  check('ficha guardada', $('#rellenarSub').textContent.includes('Ficha "Comprador - Pedro Martínez" guardada'));
+  $('#rellenarCancelar').click(); await wait();
+  // Otro modelo: se rellena con la ficha y con los datos del último documento
+  document.querySelector('[data-lib-tab="modelos"]').click(); await wait();
+  document.querySelector('[data-lib="usar"][data-name="Motores - Pagaré.html"]').click(); await wait();
+  if ((noticeText() || '').includes('reemplazará')) { await okNotice(); await wait(300); }
+  document.querySelector('[data-lib-tab="campos"]').click(); await wait();
+  $('#btnRellenarCampos').click(); await wait(500);
+  const opcionFicha = [...$('#rellenarFicha').options].find(o => o.textContent === 'Comprador - Pedro Martínez');
+  check('la ficha aparece para rellenar', !!opcionFicha && [...$('#rellenarFicha').options].some(o => o.value === '__ultimo__'));
+  $('#rellenarFicha').value = opcionFicha.value; $('#rellenarFicha').dispatchEvent(new Event('change')); await wait();
+  check('rellenar con la ficha', rl('Nombre del comprador').value === 'Pedro Martínez' && rl('Documento del comprador').value === '001-0000000-1' && rl('Marca del vehículo').value === '');
+  $('#rellenarFicha').value = '__ultimo__'; $('#rellenarFicha').dispatchEvent(new Event('change')); await wait();
+  check('rellenar con los datos del último documento', rl('Marca del vehículo').value === 'Honda' && rl('Saldo a financiar').value === 'RD$100,000.00');
+  $('#rellenarForm').requestSubmit(); await wait(300);
+  check('pagaré rellenado', valorCampo('Saldo a financiar en letras') === 'CIEN MIL PESOS DOMINICANOS (RD$100,000.00)' && valorCampo('Nombre del comprador') === 'Pedro Martínez');
+  // Cláusulas
+  document.querySelector('[data-lib-tab="clausulas"]').click(); await wait(400);
+  check('cláusulas: vacío, explica cómo guardar', !document.querySelector('[data-rd-panel="clausulas"]').hidden && $('#clausulasLista').textContent.includes('Todavía no hay cláusulas'));
+  const pFiador = [...document.querySelectorAll('#editor p')].find(x => x.textContent.startsWith('FIADOR SOLIDARIO:'));
+  const rSel = document.createRange(); rSel.selectNodeContents(pFiador);
+  window.getSelection().removeAllRanges(); window.getSelection().addRange(rSel);
+  $('#btnGuardarClausula').click(); await wait();
+  check('guardar la selección como cláusula', $('#rcPromptOverlay').classList.contains('show'));
+  $('#rcPromptInput').value = 'Fiador solidario'; $('#rcPromptOk').click(); await wait(600);
+  check('cláusula en la lista', $('#clausulasLista').textContent.includes('Fiador solidario') && $('#libCountClausulas').textContent === '1');
+  const fiadoresAntes = document.querySelectorAll('#editor .campo[data-label="Nombre del fiador"]').length;
+  const rFin = document.createRange(); rFin.selectNodeContents($('#editor')); rFin.collapse(false);
+  window.getSelection().removeAllRanges(); window.getSelection().addRange(rFin); await wait();
+  document.querySelector('#clausulasLista [data-cl="insertar"]').click(); await wait(400);
+  check('cláusula insertada con sus campos', document.querySelectorAll('#editor .campo[data-label="Nombre del fiador"]').length === fiadoresAntes + 1 && $('#saveStatus').textContent.includes('insertada'));
+  // Buscar y reemplazar
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', ctrlKey: true, bubbles: true })); await wait();
+  check('Ctrl+H abre buscar y reemplazar', !$('#rdBuscar').hidden && $('#rdBuscar').classList.contains('con-reemplazo'));
+  set('buscarTexto', 'incondicionalmente'); await wait(300);
+  check('busca en el documento', $('#buscarCuenta').textContent === '1 de 1');
+  set('buscarTexto', 'cuotas'); await wait(300);
+  check('cuenta varias coincidencias', /^1 de [2-9]/.test($('#buscarCuenta').textContent));
+  set('buscarTexto', 'incondicionalmente'); await wait(300);
+  $('#reemplazarTexto').value = 'de manera incondicional';
+  $('#reemplazarTodo').click(); await wait(300);
+  check('reemplazar todo', /PAGARÉ\sde manera incondicional/.test(edTxt()) && !edTxt().includes('incondicionalmente') && $('#buscarCuenta').textContent === '1 reemplazo');
+  $('#buscarCerrar').click(); await wait();
+  check('cerrar la búsqueda', $('#rdBuscar').hidden);
+  // Word: guardar .docx y volver a abrirlo
+  check('botones Abrir y Word', !$('#btnAbrirDoc').hidden && !$('#btnWord').hidden && !$('#btnWord').disabled);
+  $('#btnWord').click();
+  for (let i = 0; i < 40 && !$('#saveStatus').textContent.includes('(Word)'); i++) await wait(100);
+  check('guardado como Word', $('#saveStatus').textContent.includes('.docx" (Word)'));
+  $('#btnAbrirDoc').click(); await wait();
+  if ((noticeText() || '').includes('reemplazará')) { await okNotice(); }
+  for (let i = 0; i < 30 && !$('#saveStatus').textContent.includes('abierto'); i++) await wait(100);
+  const negrita = [...document.querySelectorAll('#editor b')].map(b => b.textContent).join('|');
+  check('abrir el .docx guardado: texto, negrita y alineación', /PAGARÉ\sde manera incondicional/.test(edTxt()) && edTxt().includes('Pedro Martínez') && negrita.includes('DEBO Y PAGARÉ') &&
+    [...document.querySelectorAll('#editor p')].some(x => x.style.textAlign === 'center' && x.textContent.includes('PAGARÉ')) && !$('#editor .campo'));
+  $('#btnAbrirDoc').click(); await wait();
+  if ((noticeText() || '').includes('reemplazará')) { await okNotice(); }
+  for (let i = 0; i < 30 && !$('#saveStatus').textContent.includes('hecho en Word'); i++) await wait(100);
+  const h1 = $('#editor h1');
+  const pJust = [...document.querySelectorAll('#editor p')].find(x => x.textContent.startsWith('Texto en'));
+  const celdas = [...document.querySelectorAll('#editor td')];
+  check('abrir un .docx de Word: título, formato y párrafo justificado', !!h1 && h1.textContent === 'CONTRATO DE PRUEBA' && h1.style.textAlign === 'center' &&
+    !!pJust && pJust.style.textAlign === 'justify' && pJust.style.textIndent === '35.45pt' && pJust.querySelector('b').textContent === 'negrita' && pJust.querySelector('i').textContent === 'cursiva' &&
+    [...pJust.querySelectorAll('span')].some(s => s.style.fontSize === '16pt' && s.style.fontFamily.includes('Arial')));
+  check('lista numerada, tabla con celdas combinadas y salto de página', edTxt().includes('1.\u00a0\u00a0Primera condición') && edTxt().includes('2.\u00a0\u00a0Segunda condición') &&
+    celdas.length === 3 && celdas[0].rowSpan === 2 && celdas[0].style.border.includes('1px') && !!$('#editor .salto-pagina') && edTxt().includes('Después del salto'));
+  check('nombre del documento abierto', $('#baseName').value === 'Contrato hecho en Word');
+  document.querySelector('[data-lib-tab="documentos"]').click(); await wait();
+
+  // ---------- Plazos procesales, mapa de cobros, historial de pago y proyección ----------
+  $('.nav-item[data-view="agenda"]').click(); await wait(300);
+  $('[data-view="agenda"] [data-new="evento"]').click(); await wait();
+  check('el evento trae la calculadora de plazos', !!$('#mf-plazoTipo') && $('#mf-plazoN').closest('div').hidden && $('#plazoRes').hidden);
+  set('mf-plazoDesde', '2026-12-16');
+  set('mf-plazoTipo', 'octava');
+  check('octava franca desde el 16/12/2026: Navidad y fin de semana pasan al lunes 28', $('#mf-fecha').value === '2026-12-28' &&
+    $('#plazoRes').textContent.includes('Navidad') && $('#plazoRes').textContent.includes('lunes 28 de diciembre'));
+  check('pone el tipo "Plazo" y la descripción', $('#mf-tipo').value === 'plazo' && $('#mf-titulo').value === 'Vence la octava franca');
+  set('mf-plazoKm', '70');
+  check('distancia: 70 km suman 2 días', $('#mf-fecha').value === '2026-12-28' && $('#plazoRes').textContent.includes('2 días más'));
+  set('mf-plazoTipo', 'habiles');
+  set('mf-plazoDesde', '2026-11-02');
+  set('mf-plazoN', '5');
+  check('5 días hábiles saltan el feriado movido de la Constitución (lunes 9)', $('#mf-fecha').value === '2026-11-10' && !$('#mf-plazoN').closest('div').hidden && $('#mf-plazoKm').closest('div').hidden);
+  set('mf-plazoTipo', 'apelacion');
+  set('mf-plazoKm', '');
+  set('mf-plazoDesde', '2026-11-03');
+  check('apelación: un mes franco', $('#mf-fecha').value === '2026-12-04' && $('#mf-titulo').value === 'Vence el plazo de apelación');
+  await submit(); await wait(300);
+  check('se guarda sin los campos de la calculadora', !$('#mgmtFormOverlay').classList.contains('show'));
+  for (let i = 0; i < 14 && !document.querySelector('#agendaCal .ag-dia.feriado:not(.fuera)'); i++) { $('#agendaNext').click(); await wait(50); }
+  const fer = document.querySelector('#agendaCal .ag-dia.feriado:not(.fuera)');
+  check('el calendario marca los feriados', !!fer && fer.title.includes('Feriado:'));
+  $('#agendaHoy').click(); await wait();
+  // Pasar de etapa con un plazo calculado desde la fecha de la etapa
+  $('.nav-item[data-view="casos"]').click(); await wait(300);
+  const casoAbiertoBtn = document.querySelector('#tableCasos [data-act="ver-caso"]');
+  if (casoAbiertoBtn) {
+    casoAbiertoBtn.click(); await wait(300);
+    const etapaBtn = document.querySelector('.caso-etapas button:not([disabled])');
+    if (etapaBtn) {
+      etapaBtn.click(); await wait(300);
+      set('mf-fecha', '2026-11-03');
+      set('mf-plazoTipo', 'octava');
+      check('al pasar de etapa: el plazo se cuenta desde la fecha de la etapa', $('#mf-proxFecha').value === '2026-11-12' && $('#mf-proxTipo').value === 'plazo' && $('#mf-proxTitulo').value === 'Vence la octava franca');
+      $('#mgmtFormCancel').click(); await wait();
+    }
+    $('#casoClose').click(); await wait();
+  }
+  // Mapa del edificio con el estado de los pagos
+  $('.nav-item[data-view="edificios"]').click(); await wait(300);
+  const ocupadas = [...document.querySelectorAll('#tableEdificios .unit-tile.tile-ocupado')];
+  check('cada casilla ocupada muestra cómo va el pago', ocupadas.length > 0 && ocupadas.every(t => /pago-(al-dia|pendiente|atrasado)/.test(t.className) && !!t.querySelector('.tile-pago')));
+  const morosa = document.querySelector('#tableEdificios .unit-tile.pago-atrasado');
+  check('la casilla atrasada dice cuánto debe', !morosa || (morosa.querySelector('.tile-pago').textContent.startsWith('Debe ') && morosa.title.includes('cuota')));
+  check('leyenda con los estados de pago', document.querySelectorAll('[data-view="edificios"] .tile-legend span').length === 5 && $('[data-view="edificios"] .tile-legend').textContent.includes('Atrasado'));
+  check('el edificio resume lo cobrado del mes y la deuda (si hay cuotas)', (!document.querySelector('#tableEdificios .pago-pendiente') || $('#tableEdificios').textContent.includes('Cobrado en ')) && (!morosa || $('#tableEdificios').textContent.includes('Deuda vencida: ')));
+  // Historial de pago en la ficha del inquilino moroso
+  (morosa || ocupadas[0]).click(); await wait(300);
+  check('la ficha muestra el historial de pago', !!$('#tenantDetailBody .hist-pago') && $('#tenantDetailBody').textContent.includes('A tiempo:') && !!$('#tenantDetailBody .hist-mes'));
+  check('cada cuota del historial explica cómo se pagó', [...document.querySelectorAll('#tenantDetailBody .hist-mes')].every(x => /: (pagado a tiempo|pagado \d+ días? tarde|sin pagar \(\d+ días? de atraso\))$/.test(x.title)));
+  if (morosa) check('las cuotas sin pagar salen en rojo con su atraso', !!$('#tenantDetailBody .hist-mes.impago') && /sin pagar \(\d+ días? de atraso\)/.test($('#tenantDetailBody .hist-mes.impago').title));
+  $('#tenantDetailClose').click(); await wait();
+  // Proyección de cobros
+  $('.nav-item[data-view="reportes"]').click(); await wait(300);
+  const filasProy = [...document.querySelectorAll('#repProyeccion tbody tr:not(.total-row)')];
+  check('proyección de los próximos 3 meses', filasProy.length === 3 && filasProy[0].textContent.includes('Este mes') && !!$('#repProyeccion .total-row'));
+  check('con lo esperado, lo cobrado del mes y la comisión', filasProy.every(r => r.children.length === 7) && !!filasProy[0].querySelector('.proy-barra') && $('#repProyeccion thead').textContent.includes('Tu comisión'));
+
+  // ---------- Visados y trámites para viajar ----------
+  $('.nav-item[data-view="casos"]').click(); await wait(300);
+  $('[data-view="casos"] [data-new="caso"]').click(); await wait();
+  const procesosVisa = [...$('#mf-tipo').options].map(o => o.value);
+  check('procesos de visados y trámites para viajar', ['visa-b1b2', 'visa-f1', 'visa-familiar', 'pasaporte', 'apostilla', 'salida-menor', 'antecedentes'].every(v => procesosVisa.includes(v)) &&
+    procesosVisa[procesosVisa.length - 1] === 'otro' && [...$('#mf-tipo').options].find(o => o.value === 'visa-b1b2').textContent.startsWith('Visados · Estados Unidos'));
+  set('mf-tipo', 'visa-b1b2');
+  await submit(); await wait(200);
+  check('la visa pide los datos del viaje y no el alguacil', !!$('#mf-beneficiario') && !!$('#mf-pasaporte') && !!$('#mf-pasaporteVence') && !!$('#mf-fechaViaje') && !$('#mf-alguacil') &&
+    $('label[for="mf-tribunal"]').textContent.startsWith('Consulado'));
+  set('mf-clienteId', [...$('#mf-clienteId').options].find(o => o.textContent === 'Rosa Herrera').value);
+  set('mf-destino', 'Miami, Estados Unidos');
+  set('mf-fechaViaje', diaStr(20));
+  set('mf-fechaRegreso', diaStr(34));
+  set('mf-pasaporte', 'RD1234567');
+  set('mf-pasaporteVence', diaStr(120));
+  await submit(); await wait(400);
+  check('la ficha del caso muestra qué hacer en la etapa actual', $('#casoOverlay').classList.contains('show') && $('.guia-ahora').textContent.includes('Qué hacer ahora · Preparar documentos') &&
+    document.querySelectorAll('.guia-ahora .guia-pasos li').length >= 3);
+  check('avisa que el pasaporte vence menos de 6 meses después del regreso y del viaje cercano', $('.guia').textContent.includes('menos de 6 meses después del regreso') && $('.guia').textContent.includes('El viaje es en 20 días'));
+  check('los requisitos traen cómo conseguirlos', document.querySelectorAll('.caso-reqs li').length === 9 && document.querySelectorAll('.caso-reqs .req-ayuda-btn').length >= 6);
+  const ayudaBtn = document.querySelector('.caso-reqs .req-ayuda-btn');
+  ayudaBtn.click(); await wait();
+  check('el "?" muestra la ayuda del requisito', !ayudaBtn.closest('li').querySelector('.req-ayuda').hidden && ayudaBtn.getAttribute('aria-expanded') === 'true');
+  check('guía completa con etapas, consejos, modelos y enlaces oficiales', $('.guia-todo').textContent.includes('214(b)') && document.querySelectorAll('.guia-todo h5').length >= 8 &&
+    !!$('.guia-todo a[href^="https://do.usembassy.gov"]') && !!$('.guia-todo [data-act="caso-redactar"]') && $('.guia-todo').textContent.includes('Guía orientativa revisada'));
+  check('datos del viaje en la ficha', $('#casoBody').textContent.includes('RD1234567') && $('#casoBody').textContent.includes('Miami, Estados Unidos'));
+  document.querySelector('.caso-etapas [data-id="vb-cita"]').click(); await wait(300);
+  check('la etapa de citas agenda una cita', $('#mf-proxTipo').value === 'cita');
+  $('#mgmtFormCancel').click(); await wait();
+  // Modelos recomendados: se instalan desde el selector y se rellenan con los datos del viaje
+  $('#casoRedactar').click(); await wait(400);
+  check('el selector ofrece agregar los modelos de viajes', $('#templatePickerList').textContent.includes('Para este proceso') && !!$('[data-pick="paquete-viajes"]'));
+  $('[data-pick="paquete-viajes"]').click(); await wait(1200);
+  if ((noticeText() || '').includes('Viajes y visados')) { await okNotice(); await wait(500); }
+  const recomendados = [...document.querySelectorAll('#templatePickerList .pick-item[data-pick="tpl"]')].filter(b => b.textContent.includes('Recomendado'));
+  check('después aparecen los dos modelos recomendados', $('#templatePickerOverlay').classList.contains('show') && recomendados.length === 2 && !$('[data-pick="paquete-viajes"]'));
+  recomendados.find(b => b.textContent.includes('Certificación laboral')).click(); await wait(500);
+  if ((noticeText() || '').includes('reemplazará')) { await okNotice(); await wait(500); }
+  const vv = (label) => ($('#editor .campo[data-label="' + label + '"]') || {}).textContent || '';
+  check('la certificación se rellena con la persona y las fechas del viaje', vv('Persona que viaja en mayúsculas') === 'ROSA HERRERA' && /^\d+ de [a-z]+ de \d{4}$/.test(vv('Fecha del viaje')) && /de \d{4}$/.test(vv('Fecha de regreso')));
+  check('el documento no se llama "acto"', $('#baseName').value.startsWith('documento_'));
+  $('.nav-item[data-view="agenda"]').click(); await wait(300);
+  for (let i = 0; i < 3 && !$('#agendaCal [data-dia="' + diaStr(20) + '"]:not(.fuera)'); i++) { $('#agendaNext').click(); await wait(50); }
+  document.querySelector('#agendaCal [data-dia="' + diaStr(20) + '"]').click(); await wait();
+  check('el viaje aparece solo en la agenda, con su caso', $('#agendaLista').textContent.includes('Viaje de Rosa Herrera a Miami, Estados Unidos') && !!$('#agendaLista .ag-item.ag-viaje [data-act="ver-caso"]'));
+  $('#agendaHoy').click(); await wait();
+  // Permiso de salida de un menor: el acompañante y el menor van al modelo
+  $('.nav-item[data-view="casos"]').click(); await wait(300);
+  $('[data-view="casos"] [data-new="caso"]').click(); await wait();
+  set('mf-tipo', 'salida-menor');
+  await submit(); await wait(200);
+  check('el permiso de menor pide el menor y su acompañante', $('label[for="mf-beneficiario"]').textContent.startsWith('Menor que viaja') && $('label[for="mf-contraparte"]').textContent.startsWith('Acompañante del menor'));
+  set('mf-clienteId', [...$('#mf-clienteId').options].find(o => o.textContent === 'Rosa Herrera').value);
+  set('mf-beneficiario', 'Luisa Herrera');
+  set('mf-contraparte', 'Carmen Díaz');
+  set('mf-destino', 'Madrid, España');
+  set('mf-fechaViaje', diaStr(40));
+  await submit(); await wait(400);
+  check('su título lleva al menor', $('#casoBody h3').textContent === 'Rosa Herrera · Luisa Herrera' && $('.guia-ahora').textContent.includes('Acto notarial de autorización'));
+  check('y pide anotar el pasaporte', $('.guia').textContent.includes('Anota el pasaporte'));
+  $('#casoRedactar').click(); await wait(400);
+  const autorizacion = [...document.querySelectorAll('#templatePickerList .pick-item[data-pick="tpl"]')].find(b => b.textContent.includes('Autorización de viaje de menor'));
+  check('la autorización de viaje es el modelo recomendado', !!autorizacion && autorizacion.textContent.includes('Recomendado'));
+  autorizacion.click(); await wait(500);
+  if ((noticeText() || '').includes('reemplazará')) { await okNotice(); await wait(500); }
+  check('la autorización se rellena con el menor, el acompañante y el destino', vv('Persona que viaja en mayúsculas') === 'LUISA HERRERA' && vv('Acompañante del menor') === 'Carmen Díaz' && vv('Destino del viaje') === 'Madrid, España');
+
   // ---------- Ayuda: recorrido interactivo ----------
   check('botón de ayuda en la barra superior', !!$('#btnAyuda') && $('#btnAyuda').offsetParent !== null);
   $('#btnAyuda').click(); await wait();
@@ -1311,7 +1729,7 @@
     if (capaTour.querySelector('.tour-foco').classList.contains('sin-foco')) sinFoco.push(capaTour.querySelector('.tour-titulo').textContent + ' (' + document.body.dataset.activeView + ')');
     if (i < totalTour - 1) { document.dispatchEvent(new KeyboardEvent('keydown', { key:'ArrowRight', bubbles:true })); await wait(60); }
   }
-  check('recorre todas las pantallas menos Configuración', vistasTour.size === 15 && !vistasTour.has('configuracion'));
+  check('recorre todas las pantallas menos Configuración', vistasTour.size === 16 && !vistasTour.has('configuracion'));
   check('cada paso resalta su elemento' + (sinFoco.length ? ' (sin foco: ' + sinFoco.join(', ') + ')' : ''), !sinFoco.length);
   const tarjetaTour = capaTour.querySelector('.tour-card').getBoundingClientRect();
   check('la tarjeta queda dentro de la ventana', tarjetaTour.left >= 0 && tarjetaTour.top >= 0 && tarjetaTour.right <= window.innerWidth && tarjetaTour.bottom <= window.innerHeight);
@@ -1386,9 +1804,69 @@
 
   // Licencia completa: vuelve todo
   await activarLic('CLAVE-COMP', { ok:true, plan:'completo', token: window.__TOKENS.completo });
-  check('licencia "completa": todo el menú', gateLic.classList.contains('gate-hidden') && document.body.dataset.plan === 'completo' && navVisibles().length === 16 && $('#btnBuscar').offsetParent !== null);
+  check('licencia "completa": todo el menú', gateLic.classList.contains('gate-hidden') && document.body.dataset.plan === 'completo' && navVisibles().length === 17 && $('#btnBuscar').offsetParent !== null);
   $('.nav-item[data-view="cobros"]').click(); await wait();
   check('y se puede entrar a la gestión', document.body.dataset.activeView === 'cobros');
+
+  // Secciones limitadas por la licencia (token con "m")
+  await activarLic('CLAVE-LIM', { ok:true, token: window.__TOKENS.limitado });
+  check('licencia con secciones: solo esas en el menú', gateLic.classList.contains('gate-hidden') && navVisibles().join(',') === 'casos,agenda,redactor,configuracion' &&
+    document.body.dataset.activeView === 'casos' && document.body.dataset.plan === 'completo');
+  check('sin los títulos de grupos vacíos', [...document.querySelectorAll('.side-nav .nav-label')].filter(l => !l.hidden).map(l => l.textContent).join(',') === 'Legal,Documentos');
+  $('.nav-item[data-view="cobros"]').click(); await wait();
+  check('no se entra a una sección no permitida', document.body.dataset.activeView === 'casos');
+  document.dispatchEvent(new KeyboardEvent('keydown', { key:'k', ctrlKey:true, bubbles:true })); await wait();
+  $('#buscarInput').value = 'a'; $('#buscarInput').dispatchEvent(new Event('input', { bubbles:true })); await wait();
+  check('la búsqueda solo trae casos', $('#buscarOverlay').classList.contains('show') && !$('#buscarOverlay').textContent.match(/Inquilino|Edificio|Apartamento|Recibo|Propietario/));
+  document.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', bubbles:true })); await wait();
+  $('#buscarOverlay').classList.remove('show');
+  $('.nav-item[data-view="configuracion"]').click(); await wait(300);
+  check('sin rol: no ve "Usuarios y permisos"', $('#cfgUsuarios').hidden);
+  $('#btnAyuda').click(); await wait();
+  check('la ayuda ofrece solo sus secciones', [...document.querySelectorAll('.tour-menu-grid [data-tour]')].filter(b => !b.hidden).map(b => b.dataset.tour).join(',') === 'general,casos,agenda,redactor');
+  document.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', bubbles:true })); await wait();
+
+  // Administrador: crea y limita a sus empleados desde Configuración
+  const llamadasAdmin = [];
+  let usuariosSrv = [{ clave:'RH-AAAA-BBBB-CCCC', nombre:'Recepción', modulos:['agenda', 'redactor'], rol:'', owner:'CLAVE-ADM', maxUsuarios:null, usuarios:0, activada:true, activadaEl:'2026-11-01T10:00:00Z', suspendida:false }];
+  window.fetch = async (url, opts) => {
+    if (!String(url).includes('workers.dev')) return fetchReal(url, opts);
+    const body = JSON.parse(opts.body);
+    if (!body.accion) return { json: async () => respuestaLic };
+    llamadasAdmin.push(body);
+    let r;
+    if (body.accion === 'admin-listar') r = { ok:true, rol:'admin', modulos:['clientes', 'casos', 'agenda', 'redactor', 'configuracion'], maxUsuarios:2, usuarios: usuariosSrv };
+    else if (body.accion === 'admin-crear') { const u = { clave:'RH-NUEV-ACLA-VE22', nombre: body.nombre, modulos: body.modulos, rol:'', owner:'CLAVE-ADM', maxUsuarios:null, usuarios:0, activada:false, activadaEl:'', suspendida:false }; usuariosSrv = usuariosSrv.concat(u); r = { ok:true, usuario:u }; }
+    else if (body.accion === 'admin-guardar') { usuariosSrv = usuariosSrv.map(u => u.clave === body.clave ? Object.assign({}, u, 'modulos' in body ? { modulos: body.modulos } : {}, 'suspendida' in body ? { suspendida: body.suspendida } : {}) : u); r = { ok:true, usuario: usuariosSrv.find(u => u.clave === body.clave) }; }
+    else r = { ok:true, usuario: usuariosSrv[0] };
+    return { json: async () => r };
+  };
+  await activarLic('CLAVE-ADM', { ok:true, token: window.__TOKENS.admin });
+  $('.nav-item[data-view="configuracion"]').click(); await wait(500);
+  check('administrador: "Usuarios y permisos" con sus empleados', !$('#cfgUsuarios').hidden && $('#cfgUsuariosLista').textContent.includes('Recepción') &&
+    $('#cfgUsuariosLista').textContent.includes('RH-AAAA-BBBB-CCCC') && $('#cfgUsuariosLista').textContent.includes('2 secciones: Agenda, Redactor') && $('#cfgUsuariosDesc').textContent.includes('Usuarios: 1 de 2'));
+  check('la petición va con su clave y su equipo', llamadasAdmin[0].accion === 'admin-listar' && llamadasAdmin[0].licenseKey === 'CLAVE-ADM' && llamadasAdmin[0].deviceId === 'equipo-prueba');
+  $('#cfgUsuariosNuevo').click(); await wait(300);
+  const opcionesSec = [...document.querySelectorAll('#mgmtFormFields input[type="checkbox"][name^="sec_"]')].map(x => x.value);
+  check('nuevo usuario: solo puede dar las secciones que él tiene', $('#mgmtFormTitle').textContent === 'Nuevo usuario' && opcionesSec.join(',') === 'clientes,casos,agenda,redactor,configuracion' && !$('#mf-rol'));
+  set('mf-nombre', 'Abogada asociada');
+  document.querySelectorAll('#mgmtFormFields input[name^="sec_"]').forEach(x => { x.checked = ['casos', 'redactor'].includes(x.value); });
+  await submit(); await wait(500);
+  const creada = llamadasAdmin.find(b => b.accion === 'admin-crear');
+  check('crea la clave con esas secciones', !!creada && creada.nombre === 'Abogada asociada' && creada.modulos.join(',') === 'casos,redactor');
+  check('y muestra la clave nueva', (noticeText() || '').includes('RH-NUEV-ACLA-VE22'));
+  await okNotice();
+  check('el límite de usuarios desactiva "Nuevo usuario"', $('#cfgUsuariosNuevo').disabled && $('#cfgUsuariosDesc').textContent.includes('2 de 2'));
+  document.querySelector('#cfgUsuariosLista [data-act="usr-editar"][data-id="RH-AAAA-BBBB-CCCC"]').click(); await wait(300);
+  document.querySelectorAll('#mgmtFormFields input[name^="sec_"]').forEach(x => { x.checked = x.value === 'agenda'; });
+  await submit(); await wait(500);
+  const permisosGuardados = llamadasAdmin.find(b => b.accion === 'admin-guardar');
+  check('cambiar los permisos de un empleado', !!permisosGuardados && permisosGuardados.clave === 'RH-AAAA-BBBB-CCCC' && permisosGuardados.modulos.join(',') === 'agenda' && $('#cfgUsuariosLista').textContent.includes('1 sección: Agenda'));
+  document.querySelector('#cfgUsuariosLista [data-act="usr-suspender"][data-id="RH-AAAA-BBBB-CCCC"]').click(); await wait(200);
+  await okNotice(); await wait(400);
+  check('suspender a un empleado', llamadasAdmin.some(b => b.accion === 'admin-guardar' && b.suspendida === true) && $('#cfgUsuariosLista').textContent.includes('Suspendida'));
+  await activarLic('CLAVE-COMP', { ok:true, plan:'completo', token: window.__TOKENS.completo });
+  check('al volver a la licencia completa, todo de nuevo y sin panel de usuarios', navVisibles().length === 17 && $('#cfgUsuarios').hidden);
   window.fetch = fetchReal;
   ['rc_license_key', 'rc_license_token'].forEach(k => localStorage.removeItem(k));
 

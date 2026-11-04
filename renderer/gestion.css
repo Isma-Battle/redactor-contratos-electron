@@ -369,10 +369,13 @@ html[data-theme="light"] .viz{--series-ing:#2a78d6; --series-gas:#eb6834;}
 .floor-label{padding-top:12px; font-size:.7rem; font-weight:600; letter-spacing:.05em; text-transform:uppercase; color:var(--text-muted); white-space:nowrap;}
 .tiles{display:grid; grid-template-columns:repeat(auto-fill, minmax(100px, 1fr)); gap:8px;}
 
-.tile-disponible{--tile-color:var(--success);}
-.tile-ocupado{--tile-color:var(--accent);}
-.tile-por-vencer{--tile-color:var(--warning);}
-.tile-vencido{--tile-color:var(--danger);}
+/* Color de la casilla: cómo va el pago; el contrato por vencer lleva una etiqueta aparte. */
+.tile-disponible{--tile-color:var(--text-muted);}
+.pago-al-dia{--tile-color:var(--success);}
+.pago-pendiente{--tile-color:var(--warning);}
+.pago-atrasado{--tile-color:var(--danger);}
+.leyenda-vence{--tile-color:var(--accent);}
+.tile-legend .leyenda-vence::before{border-radius:6px; width:18px;}
 .unit-tile{
   position:relative;
   display:flex;
@@ -399,7 +402,12 @@ html[data-theme="light"] .viz{--series-ing:#2a78d6; --series-gas:#eb6834;}
 .unit-tile:focus-visible{outline:3px solid var(--focus); outline-offset:2px;}
 .unit-tile .tile-id{font-size:1.08rem; font-weight:700; line-height:1.1; font-variant-numeric:tabular-nums; padding-right:18px; word-break:break-word;}
 .unit-tile .tile-sub{font-size:.72rem; font-weight:500; color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
-.tile-ocupado .tile-sub, .tile-por-vencer .tile-sub, .tile-vencido .tile-sub{color:var(--text);}
+.tile-ocupado .tile-sub{color:var(--text);}
+.unit-tile .tile-pago{font-size:.7rem; font-weight:700; color:color-mix(in srgb, var(--tile-color) 80%, var(--text)); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-variant-numeric:tabular-nums;}
+.pago-al-dia .tile-pago{font-weight:600;}
+.unit-tile .tile-flag{align-self:flex-start; padding:1px 7px; border-radius:999px; font-size:.64rem; font-weight:700; color:var(--accent-contrast); background:var(--accent); white-space:nowrap;}
+.bld-cobro{display:flex !important; flex-wrap:wrap; gap:4px 14px; font-variant-numeric:tabular-nums;}
+.bld-cobro .negative{color:var(--danger); font-weight:600;}
 .tile-edit{
   position:absolute;
   top:5px; right:5px;
@@ -642,8 +650,8 @@ html[data-theme="light"]{--desk-bg:#E3E6EC; --page-break:color-mix(in srgb, var(
 .seg-tab.active{background:var(--surface); color:var(--accent); box-shadow:0 1px 4px rgba(11,17,31,.12);}
 .seg-count{font-size:.7rem; font-weight:600; color:var(--text-muted); font-variant-numeric:tabular-nums;}
 .seg-tab.active .seg-count{color:var(--accent);}
-.rd-tabs{grid-template-columns:repeat(3, minmax(0,1fr));}
-.rd-tabs .seg-tab{padding:7px 4px; font-size:.76rem;}
+.rd-tabs{grid-template-columns:repeat(2, minmax(0,1fr));}
+.rd-tabs .seg-tab{padding:7px 4px; font-size:.76rem; white-space:nowrap;}
 .rd-panel{display:flex; flex-direction:column; flex:1; min-height:0; margin-top:10px;}
 
 .rd-folder{
@@ -1250,6 +1258,9 @@ html.sin-animaciones *, html.sin-animaciones *::before, html.sin-animaciones *::
 .ag-dia.fuera{opacity:.45;}
 .ag-dia.hoy .ag-num{background:var(--accent); color:var(--accent-contrast);}
 .ag-dia.elegido{border-color:var(--accent); box-shadow:0 0 0 2px var(--focus);}
+.ag-dia.feriado .ag-num{color:var(--danger); font-weight:700;}
+.ag-dia.feriado{background:color-mix(in srgb, var(--danger) 6%, var(--surface));}
+.ag-txt.ag-fer{color:var(--danger);}
 .ag-dia.con-atraso{border-color:color-mix(in srgb, var(--danger) 60%, transparent);}
 .ag-num{min-width:22px; height:22px; padding:0 5px; display:grid; place-items:center; border-radius:11px; font-size:.78rem; font-weight:600;}
 .ag-puntos{display:flex; gap:3px;}
@@ -1443,3 +1454,111 @@ body[data-plan="redactor"] .cfg-field:has([data-ajuste]):not(:has([data-ajuste="
 .liq-modo{flex-shrink:0;}
 .liq-modo .seg-tab{padding:6px 12px; white-space:nowrap;}
 .data-table .liq-mes{white-space:nowrap; font-weight:600;}
+
+/* ---------- Envío rápido: destinatarios y plantilla ---------- */
+.lote-filtros{display:flex; gap:8px; flex-wrap:wrap; margin-top:12px;}
+.lote-filtros .mgmt-select{flex:1 1 220px;}
+.lote-plantilla{margin-top:10px; border:1px solid var(--border); border-radius:8px; background:var(--surface-raised);}
+.lote-plantilla summary{padding:8px 12px; cursor:pointer; font-size:.82rem; font-weight:600; color:var(--text);}
+.lote-plantilla textarea{display:block; width:calc(100% - 24px); margin:0 12px; padding:9px 10px; border:1px solid var(--border-strong); border-radius:7px; background:var(--surface); color:var(--text); font:400 .84rem/1.45 var(--font-ui); resize:vertical;}
+.lote-vars{display:flex; align-items:center; gap:6px; flex-wrap:wrap; padding:8px 12px 10px;}
+.lote-vars #loteVariables{display:flex; gap:4px; flex-wrap:wrap; flex:1;}
+.lote-var{padding:2px 7px; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--accent); font:600 .72rem var(--font-ui); cursor:pointer;}
+.lote-var:hover{border-color:var(--accent);}
+.cfg-field textarea{padding:8px 11px; border:1px solid var(--border-strong); border-radius:8px; background:var(--surface-raised); color:var(--text); font:500 .86rem var(--font-ui); resize:vertical;}
+
+/* ---------- Ficha del caso: contrato de servicios y honorarios ---------- */
+.caso-servicios{display:flex; flex-direction:column; gap:8px; padding:10px 12px; border:1px solid var(--border); border-radius:9px; background:var(--surface-raised);}
+.caso-serv-fila{display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;}
+.caso-serv-fila > div:first-child{display:flex; flex-direction:column; gap:2px; min-width:0;}
+.caso-pagos{list-style:none; margin:0; padding:0; border-top:1px solid var(--border);}
+.caso-pagos li{display:flex; align-items:center; gap:10px; padding:6px 0; border-bottom:1px dashed var(--border); font-size:.8rem;}
+.caso-pagos li > span:first-child{flex:1; color:var(--text-muted);}
+
+/* ---------- Redactor: rellenar campos, fichas, cláusulas, buscar ---------- */
+.rellenar-modal{max-width:720px;}
+.rellenar-barra{display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin:4px 0 10px;}
+.rellenar-barra label{display:flex; align-items:center; gap:6px; margin:0; font-size:.8rem; color:var(--text-muted);}
+.rellenar-barra select{width:auto; min-width:120px;}
+#rellenarFicha{min-width:240px;}
+.rellenar-grupo{margin:0 0 12px; padding:6px 12px 10px; border:1px solid var(--border); border-radius:9px;}
+.rellenar-grupo legend{padding:0 6px; font-size:.84rem; font-weight:700; color:var(--text);}
+.rellenar-grupo legend .link-btn{margin-left:8px; font-size:.76rem; font-weight:600;}
+.rellenar-grupo textarea{min-height:52px;}
+.rellenar-veces{font-weight:400; color:var(--text-muted); font-size:.72rem;}
+.rellenar-derivado{color:var(--accent); word-break:break-word;}
+.rellenar-derivado:empty{display:none;}
+.rd-panel-head .link-btn + .link-btn{margin-left:8px;}
+.lib-grupo{margin:10px 2px 4px; font-size:.7rem; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--text-muted);}
+.lib-grupo:first-child{margin-top:2px;}
+.lib-paquetes{display:block; margin:10px auto 2px;}
+.lib-versiones{min-width:0; padding:4px 7px; font-size:.72rem;}
+.lib-versiones.active{border-color:var(--accent); color:var(--accent);}
+.lib-versiones-lista{margin:0 0 6px 18px; padding-left:8px; border-left:2px solid var(--border);}
+.lib-versiones-lista .lib-item{opacity:.9;}
+.paquete{padding:10px 12px; border:1px solid var(--border); border-radius:9px; background:var(--surface-raised);}
+.paquete-cab{display:flex; align-items:center; justify-content:space-between; gap:10px;}
+.paquete-lista{margin:8px 0 0 18px; padding:0; font-size:.8rem; color:var(--text-muted);}
+.rd-buscar{display:flex; align-items:center; gap:6px; flex-wrap:wrap; padding:6px 10px; border-bottom:1px solid var(--border); background:var(--surface-raised);}
+.rd-buscar[hidden]{display:none;}
+.rd-buscar input{width:200px; padding:5px 9px; border:1px solid var(--border-strong); border-radius:7px; background:var(--surface); color:var(--text); font:500 .82rem var(--font-ui);}
+.rd-buscar:not(.con-reemplazo) #reemplazarTexto, .rd-buscar:not(.con-reemplazo) #reemplazarUno, .rd-buscar:not(.con-reemplazo) #reemplazarTodo{display:none;}
+.rd-buscar-cuenta{min-width:70px; font-size:.76rem; color:var(--text-muted);}
+#buscarCerrar{margin-left:auto;}
+::highlight(rc-buscar){background-color:#ffe58a; color:#1a1a1a;}
+::highlight(rc-buscar-actual){background-color:#f5a623; color:#000;}
+
+/* ---------- Calculadora de plazos (formularios de la agenda y del caso) ---------- */
+.plazo-res{padding:10px 12px; border-radius:8px; background:var(--highlight); border:1px solid color-mix(in srgb, var(--accent) 35%, var(--border)); font-size:.84rem;}
+.plazo-res strong{display:block; color:var(--text);}
+.plazo-res ul{margin:6px 0 0; padding-left:18px; color:var(--text-muted); font-size:.78rem;}
+.plazo-res li{margin:2px 0;}
+
+/* ---------- Historial de pago del inquilino ---------- */
+.hist-pago{display:flex; flex-direction:column; gap:10px; margin-bottom:14px;}
+.hist-datos{display:flex; flex-wrap:wrap; gap:8px 22px; align-items:center; font-size:.82rem; color:var(--text-muted);}
+.hist-datos b{color:var(--text); font-variant-numeric:tabular-nums;}
+.hist-meses{display:flex; flex-wrap:wrap; gap:3px;}
+.hist-mes{width:16px; height:22px; border-radius:3px; background:var(--hm);}
+.hist-pago .a-tiempo{--hm:var(--success);}
+.hist-pago .tarde{--hm:var(--warning);}
+.hist-pago .impago{--hm:var(--danger);}
+.hist-leyenda{display:flex; gap:14px; flex-wrap:wrap; font-size:.72rem; color:var(--text-muted);}
+.hist-leyenda span{display:inline-flex; align-items:center; gap:5px;}
+.hist-leyenda span::before{content:''; width:9px; height:12px; border-radius:2px; background:var(--hm);}
+
+/* ---------- Proyección de cobros (Reportes) ---------- */
+.proy-barra{display:block; height:6px; margin-top:5px; border-radius:3px; background:var(--border); overflow:hidden;}
+.proy-barra span{display:block; height:100%; background:var(--success);}
+
+/* ---------- Usuarios y permisos (Configuración) ---------- */
+.usr-clave{font-family:ui-monospace, Consolas, monospace; font-size:.8rem; letter-spacing:.02em;}
+.usr-secciones{max-width:420px; font-size:.8rem; color:var(--text-muted);}
+.usr-suspendida .cell-main{text-decoration:line-through; color:var(--text-muted);}
+.usr-tabla .cell-sub .badge{margin-right:4px;}
+
+/* ---------- Guía de visados y trámites para viajar (ficha del caso) ---------- */
+:root{--ag-viaje:#0EA5E9;}
+i.ag-viaje{background:var(--ag-viaje);}
+.ag-item.ag-viaje{border-left-color:var(--ag-viaje);}
+.guia{display:flex; flex-direction:column; gap:10px; margin:0 0 18px;}
+.guia-aviso{display:flex; align-items:center; gap:10px; font-size:.84rem; color:var(--text);}
+.guia-ahora{padding:12px 14px; border-radius:10px; background:var(--highlight); border:1px solid color-mix(in srgb, var(--accent) 35%, var(--border));}
+.guia-et{font-size:.74rem; font-weight:700; letter-spacing:.04em; text-transform:uppercase; color:var(--accent); margin-bottom:6px;}
+.guia-pasos{margin:0; padding-left:20px; font-size:.86rem; line-height:1.5; color:var(--text);}
+.guia-pasos li{margin:3px 0;}
+.guia-consejo{margin:8px 0 0; padding:7px 10px; border-left:3px solid var(--warning); background:color-mix(in srgb, var(--warning) 9%, transparent); border-radius:4px; font-size:.82rem; color:var(--text);}
+.guia-todo{border:1px solid var(--border); border-radius:10px; padding:0 14px; background:var(--surface-raised);}
+.guia-todo summary{cursor:pointer; padding:10px 0; font-size:.86rem; font-weight:600; color:var(--text);}
+.guia-todo[open]{padding-bottom:12px;}
+.guia-todo > p{margin:0 0 8px; font-size:.86rem; line-height:1.5; color:var(--text);}
+.guia-todo h5{margin:14px 0 5px; font-size:.82rem; color:var(--text);}
+.guia-modelos{display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px;}
+.guia-modelos span{padding:3px 9px; border-radius:999px; background:var(--highlight); font-size:.78rem; color:var(--text);}
+.guia-enlaces{margin:0; padding-left:20px; font-size:.84rem;}
+.guia-enlaces a{color:var(--accent);}
+.guia-nota{margin:12px 0 0 !important; font-size:.76rem !important; color:var(--text-muted) !important;}
+.caso-reqs li{flex-wrap:wrap;}
+.req-ayuda-btn{width:22px; height:22px; padding:0; border:1px solid var(--border-strong); border-radius:50%; background:transparent; color:var(--text-muted); font-size:.74rem; font-weight:700; line-height:20px; cursor:pointer; flex-shrink:0;}
+.req-ayuda-btn:hover, .req-ayuda-btn[aria-expanded="true"]{color:var(--accent); border-color:var(--accent);}
+.req-ayuda{flex-basis:100%; margin:2px 0 2px 25px; font-size:.78rem; line-height:1.45; color:var(--text-muted);}

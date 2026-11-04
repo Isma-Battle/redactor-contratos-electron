@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const crypto = require('crypto');
 const { buildXlsx } = require('./xlsx-writer');
+const { leerDocx, construirDocx } = require('./docx-zip');
 
 let mainWindow = null;
 
@@ -107,8 +108,8 @@ ipcMain.handle('rc-install-update-now', () => {
 //      .html en el sistema operativo -normalmente el navegador
 //      predeterminado de Windows (Chrome, Edge, Firefox, etc.)-, FUERA
 //      de Electron por completo.
-//   4. Desde ahí el usuario imprime con el propio diálogo del
-//      navegador (Ctrl+P), que sí respeta el tamaño de papel elegido
+//   4. El documento abre solo el diálogo de impresión del navegador
+//      (window.print() al cargar), que sí respeta el tamaño de papel elegido
 //      y no sufre el bug de impresión silenciosa de Electron/Chromium
 //      en Windows que ignoraba el pageSize.
 // ---------------------------------------------------------------
@@ -126,7 +127,7 @@ ipcMain.handle('rc-print', async (event, payload) => {
     return { success: false, error: 'sin-contenido' };
   }
 
-  const html = documentoImprimible({ bodyHtml, pageSize, landscape, margen, title: rawTitle, aviso: true });
+  const html = documentoImprimible({ bodyHtml, pageSize, landscape, margen, title: rawTitle, imprimir: true });
 
   try {
     // Borra el documento de impresión anterior antes de crear uno nuevo.
@@ -158,10 +159,10 @@ ipcMain.handle('rc-print', async (event, payload) => {
 // y la misma tipografía y espaciado que la hoja del editor, para que cada
 // página salga como se ve allí (los párrafos no se parten entre páginas,
 // igual que en el editor). En pantalla, el navegador lo muestra como una
-// hoja de ese tamaño. "aviso" añade la nota de Ctrl+P, que solo tiene
-// sentido en el navegador.
+// hoja de ese tamaño. "imprimir" abre el diálogo de impresión en cuanto
+// el navegador carga el documento (y la fuente).
 const PAPELES = { Letter: ['8.5in', '11in'], A4: ['210mm', '297mm'], Legal: ['8.5in', '14in'], A3: ['297mm', '420mm'], A5: ['148mm', '210mm'], Tabloid: ['11in', '17in'] };
-function documentoImprimible({ bodyHtml, pageSize, landscape, margen, title, aviso }) {
+function documentoImprimible({ bodyHtml, pageSize, landscape, margen, title, imprimir }) {
   const pageSizeCss = landscape ? `${pageSize} landscape` : pageSize;
   const m = /^\d+(\.\d+)?(cm|mm|in)$/.test(String(margen || '')) ? margen : '2cm';
   const [pw, ph] = PAPELES[pageSize] || PAPELES.Letter;
@@ -192,18 +193,6 @@ function documentoImprimible({ bodyHtml, pageSize, landscape, margen, title, avi
   p, li, blockquote, div{ orphans:2; widows:2; }
   h1, h2, h3, tr{ break-inside:avoid; }
   img{ max-width:100%; }
-  .print-hint{
-    font-family: Arial, sans-serif;
-    font-size: 11px;
-    color: #666;
-    background: #fff8e1;
-    border: 1px solid #f0d98c;
-    border-radius: 6px;
-    padding: 10px 14px;
-    margin: 18px auto;
-    max-width: ${ancho};
-    box-sizing: border-box;
-  }
   @media screen{
     html{ background:#e3e6ec; }
     body{
@@ -214,18 +203,21 @@ function documentoImprimible({ bodyHtml, pageSize, landscape, margen, title, avi
       margin:0 auto 32px;
       box-shadow:0 4px 18px rgba(0,0,0,.18);
     }
-    .print-hint{ position:absolute; left:0; right:0; top:-64px; }
-    body.con-aviso{ margin-top:84px; }
+    body{ margin-top:24px; }
   }
   @media print{
-    .print-hint{ display:none; }
     html{ background:#fff; }
   }
 </style>
 </head>
-<body${aviso ? ' class="con-aviso"' : ''}>
-${aviso ? `<div class="print-hint">Ctrl+P para imprimir. Papel "${pageSize}"${landscape ? ' horizontal' : ''} y márgenes ya configurados.</div>` : ''}
+<body>
 ${bodyHtml}
+${imprimir ? `<script>
+  window.addEventListener('load', function () {
+    var listo = document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve();
+    Promise.race([listo, new Promise(function (r) { setTimeout(r, 1500); })]).then(function () { setTimeout(function () { window.print(); }, 150); });
+  });
+</script>` : ''}
 </body>
 </html>`;
 }
@@ -350,6 +342,8 @@ ipcMain.handle('rc-backup-open', async () => {
 //
 //   <carpeta>/*.doc            documentos guardados
 //   <carpeta>/Modelos/*.html   modelos reutilizables
+//   <carpeta>/Fichas/*.json    datos guardados para rellenar campos
+//   <carpeta>/Cláusulas/*.html cláusulas para insertar en cualquier documento
 //
 // El renderer nunca manda rutas: solo el tipo ('documento' o 'modelo')
 // y un nombre de archivo, que aquí se valida y se resuelve dentro de
@@ -357,6 +351,8 @@ ipcMain.handle('rc-backup-open', async () => {
 // ---------------------------------------------------------------
 const configFilePath = path.join(app.getPath('userData'), 'renthouse-config.json');
 const TEMPLATES_DIR = 'Modelos';
+const FICHAS_DIR = 'Fichas';
+const CLAUSULAS_DIR = 'Cláusulas';
 
 function readConfig() {
   try {
@@ -382,6 +378,8 @@ function resolveWorkFile(kind, name) {
   if (!fileName || path.basename(fileName) !== fileName || fileName.startsWith('.')) throw new Error('Nombre de archivo no válido.');
   if (kind === 'documento' && /\.docx?$/i.test(fileName)) return path.join(folder, fileName);
   if (kind === 'modelo' && /\.html$/i.test(fileName)) return path.join(folder, TEMPLATES_DIR, fileName);
+  if (kind === 'ficha' && /\.json$/i.test(fileName)) return path.join(folder, FICHAS_DIR, fileName);
+  if (kind === 'clausula' && /\.html$/i.test(fileName)) return path.join(folder, CLAUSULAS_DIR, fileName);
   throw new Error('Tipo de archivo no permitido.');
 }
 
@@ -421,7 +419,9 @@ ipcMain.handle('rc-folder-list', () => {
     return {
       ok: true,
       documentos: listFiles(info.path, /\.docx?$/i),
-      modelos: listFiles(path.join(info.path, TEMPLATES_DIR), /\.html$/i)
+      modelos: listFiles(path.join(info.path, TEMPLATES_DIR), /\.html$/i),
+      fichas: listFiles(path.join(info.path, FICHAS_DIR), /\.json$/i),
+      clausulas: listFiles(path.join(info.path, CLAUSULAS_DIR), /\.html$/i)
     };
   } catch (err) {
     writeLog('rc-folder-list ERROR:', err);
@@ -458,6 +458,76 @@ ipcMain.handle('rc-folder-trash', async (event, kind, name) => {
   } catch (err) {
     return { ok: false, error: err.message };
   }
+});
+
+// ---------------------------------------------------------------
+// Word (.docx): abrir cualquier documento (de la carpeta de trabajo o
+// elegido con el diálogo) y guardar el documento del redactor como .docx.
+// Aquí solo se lee y se arma el ZIP; la conversión la hace renderer/docx.js.
+// .doc y .html se devuelven como texto (los .doc de este programa son
+// HTML); un .doc binario de Word 97-2003 no se puede leer.
+// ---------------------------------------------------------------
+function leerDocumentoExterno(file) {
+  const buf = fs.readFileSync(file);
+  const ext = path.extname(file).toLowerCase();
+  if (ext === '.docx') return { ok: true, tipo: 'docx', name: path.basename(file), docx: leerDocx(buf) };
+  if (ext === '.txt') return { ok: true, tipo: 'txt', name: path.basename(file), text: buf.toString('utf8') };
+  const text = buf.toString('utf8');
+  if (ext === '.doc' && !/<html|<body|<p[\s>]/i.test(text.slice(0, 20000))) return { ok: false, error: 'doc-binario', name: path.basename(file) };
+  return { ok: true, tipo: 'html', name: path.basename(file), text };
+}
+
+ipcMain.handle('rc-folder-read-docx', (event, name) => {
+  try {
+    return leerDocumentoExterno(resolveWorkFile('documento', name));
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+ipcMain.handle('rc-docx-open', async () => {
+  try {
+    const info = folderInfo();
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Abrir documento',
+      defaultPath: info.exists ? info.path : app.getPath('documents'),
+      properties: ['openFile'],
+      filters: [{ name: 'Documentos', extensions: ['docx', 'doc', 'html', 'htm', 'txt'] }]
+    });
+    if (result.canceled || !result.filePaths[0]) return { ok: false, canceled: true };
+    return leerDocumentoExterno(result.filePaths[0]);
+  } catch (err) {
+    writeLog('rc-docx-open ERROR:', err);
+    return { ok: false, error: err.message };
+  }
+});
+
+let lastDocxPath = null;
+ipcMain.handle('rc-docx-save', async (event, payload) => {
+  try {
+    const opts = payload || {};
+    const info = folderInfo();
+    const nombre = String(opts.name || 'documento').replace(/[\\/:*?"<>|]+/g, '-') + '.docx';
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: 'Guardar como Word',
+      defaultPath: path.join(info.exists ? info.path : app.getPath('documents'), nombre),
+      filters: [{ name: 'Documento de Word', extensions: ['docx'] }]
+    });
+    if (result.canceled || !result.filePath) return { ok: false, canceled: true };
+    fs.writeFileSync(result.filePath, construirDocx(opts));
+    lastDocxPath = result.filePath;
+    writeLog('Word guardado:', result.filePath);
+    return { ok: true, path: result.filePath, name: path.basename(result.filePath) };
+  } catch (err) {
+    writeLog('rc-docx-save ERROR:', err);
+    return { ok: false, error: err.message };
+  }
+});
+
+ipcMain.handle('rc-docx-open-last', async () => {
+  if (!lastDocxPath) return { ok: false };
+  const error = await shell.openPath(lastDocxPath);
+  return { ok: !error, error };
 });
 
 // ---------------------------------------------------------------
@@ -643,7 +713,7 @@ async function generarPdf(opts, title) {
   const tmp = path.join(os.tmpdir(), 'rc-pdf-' + Date.now() + '-' + Math.random().toString(36).slice(2) + '.html');
   let win = null;
   try {
-    fs.writeFileSync(tmp, documentoImprimible({ bodyHtml: opts.bodyHtml, pageSize: opts.pageSize || 'Letter', landscape: !!opts.landscape, margen: opts.margen, title, aviso: false }), 'utf8');
+    fs.writeFileSync(tmp, documentoImprimible({ bodyHtml: opts.bodyHtml, pageSize: opts.pageSize || 'Letter', landscape: !!opts.landscape, margen: opts.margen, title, imprimir: false }), 'utf8');
     win = new BrowserWindow({ show: false, webPreferences: { javascript: false, sandbox: true } });
     await win.loadFile(tmp);
     // La fuente del documento llega por internet: un momento para que se
@@ -946,7 +1016,8 @@ ipcMain.handle('rc-correo-enviar-lote', async (event, mensajes) => {
 
 // ---------------------------------------------------------------
 // Licencias: el servidor (servidor-licencias/worker.js) devuelve un
-// token { k: clave, d: equipo, p: plan, t: fecha } firmado con Ed25519.
+// token { k: clave, d: equipo, p: plan, t: fecha, m: secciones, r: rol }
+// firmado con Ed25519.
 // Aquí se comprueba con la clave pública que viaja con la app, así nadie
 // puede cambiarse el plan editando lo guardado en su equipo. maxEdadMs
 // limita cuánto vale un token guardado cuando no hay internet.
@@ -972,7 +1043,9 @@ ipcMain.handle('rc-licencia-verificar', (event, datos) => {
     const edad = Date.now() - Number(t.t);
     if (!(edad > -5 * 60 * 1000)) return { ok: false, error: 'token-futuro' };
     if (d.maxEdadMs && edad > d.maxEdadMs) return { ok: false, error: 'token-caducado', edadMs: edad };
-    return { ok: true, plan: t.p, edadMs: edad };
+    // m: secciones permitidas (sin m, todas las del plan); r: rol para administrar claves.
+    const modulos = Array.isArray(t.m) ? t.m.filter(x => typeof x === 'string') : null;
+    return { ok: true, plan: t.p, modulos, rol: ['vendedor', 'admin'].includes(t.r) ? t.r : '', edadMs: edad };
   } catch (err) {
     writeLog('Licencia: token no válido:', err.message);
     return { ok: false, error: 'token-invalido' };
@@ -991,6 +1064,52 @@ ipcMain.handle('rc-folder-open', async () => {
   const error = await shell.openPath(info.path);
   return { ok: !error, error };
 });
+
+// Corrector ortográfico en español: subraya las faltas al escribir y el
+// clic derecho muestra sugerencias, "Añadir al diccionario" y la opción de
+// desactivarlo (se recuerda en la configuración).
+function configurarOrtografia(win) {
+  const ses = win.webContents.session;
+  const disponibles = ses.availableSpellCheckerLanguages || [];
+  const idioma = ['es-ES', 'es', 'es-419', 'es-MX', 'es-US'].find(l => disponibles.includes(l));
+  try { if (idioma) ses.setSpellCheckerLanguages([idioma]); } catch (err) { writeLog('ORTOGRAFIA', err.message); }
+  ses.setSpellCheckerEnabled(readConfig().ortografia !== false);
+
+  win.webContents.on('context-menu', (_event, p) => {
+    const items = [];
+    if (p.misspelledWord) {
+      const sugerencias = (p.dictionarySuggestions || []).slice(0, 6);
+      if (sugerencias.length) {
+        for (const s of sugerencias) items.push({ label: s, click: () => win.webContents.replaceMisspelling(s) });
+      } else {
+        items.push({ label: 'Sin sugerencias', enabled: false });
+      }
+      items.push({ label: 'Añadir al diccionario', click: () => ses.addWordToSpellCheckerDictionary(p.misspelledWord) });
+      items.push({ type: 'separator' });
+    }
+    if (p.isEditable) {
+      items.push(
+        { role: 'undo', label: 'Deshacer', enabled: p.editFlags.canUndo },
+        { type: 'separator' },
+        { role: 'cut', label: 'Cortar', enabled: p.editFlags.canCut },
+        { role: 'copy', label: 'Copiar', enabled: p.editFlags.canCopy },
+        { role: 'paste', label: 'Pegar', enabled: p.editFlags.canPaste },
+        { role: 'selectAll', label: 'Seleccionar todo' },
+        { type: 'separator' },
+        {
+          label: 'Revisar ortografía', type: 'checkbox', checked: ses.isSpellCheckerEnabled(),
+          click: (item) => {
+            ses.setSpellCheckerEnabled(item.checked);
+            const cfg = readConfig(); cfg.ortografia = item.checked; writeConfig(cfg);
+          }
+        }
+      );
+    } else if (p.selectionText && p.selectionText.trim()) {
+      items.push({ role: 'copy', label: 'Copiar' });
+    }
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
+  });
+}
 
 function createWindow() {
   const { workAreaSize, workArea } = screen.getPrimaryDisplay();
@@ -1045,13 +1164,15 @@ function createWindow() {
 
   // Abre enlaces externos (http/https) en el navegador del sistema, no dentro de la app
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    // mailto: abre el programa de correo (recordatorios de pago).
-    if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('mailto:')) {
+    // mailto: abre el programa de correo; whatsapp: la app de WhatsApp (envío rápido).
+    if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('mailto:') || url.startsWith('whatsapp:')) {
       shell.openExternal(url);
       return { action: 'deny' };
     }
     return { action: 'allow' };
   });
+
+  configurarOrtografia(mainWindow);
 
   // Menú mínimo (con recargar y devtools solo en desarrollo)
   const isDev = !app.isPackaged;

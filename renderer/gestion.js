@@ -136,7 +136,7 @@
 
   // ---------- Datos ----------
   const LOCAL_KEY = 'renthouse.datos.v1';
-  const COLLECTIONS = ['propietarios', 'edificios', 'unidades', 'inquilinos', 'contratos', 'pagos', 'gastos', 'liquidaciones', 'casos', 'eventos', 'reparaciones', 'actas'];
+  const COLLECTIONS = ['propietarios', 'edificios', 'unidades', 'inquilinos', 'contratos', 'pagos', 'gastos', 'liquidaciones', 'casos', 'eventos', 'reparaciones', 'actas', 'clientes'];
   // Las que debe traer cualquier respaldo; pagos y gastos se añadieron
   // después, así que un respaldo anterior puede no tenerlas.
   const REQUIRED_COLLECTIONS = ['edificios', 'unidades', 'inquilinos', 'contratos'];
@@ -145,7 +145,7 @@
   // para no reemplazar el archivo con una base vacía.
   let loadFailed = false;
 
-  function emptyDb(){ return { version:1, propietarios:[], edificios:[], unidades:[], inquilinos:[], contratos:[], pagos:[], gastos:[], liquidaciones:[], casos:[], eventos:[], reparaciones:[], actas:[], ajustes:{} }; }
+  function emptyDb(){ return { version:1, propietarios:[], edificios:[], unidades:[], inquilinos:[], contratos:[], pagos:[], gastos:[], liquidaciones:[], casos:[], eventos:[], reparaciones:[], actas:[], clientes:[], ajustes:{} }; }
 
   // Configuración guardada con los datos (db.ajustes): datos del despacho y
   // valores que se proponen al crear registros. Lo que no esté configurado
@@ -156,7 +156,9 @@
     moraTipo: 'ninguna', moraValor: null, moraGracia: 5,
     comisionTipo: 'porcentaje', comisionValor: null,
     papel: 'Letter', salida: 'navegador',
-    itbisComision: null
+    itbisComision: null,
+    abogadoNombre: '', abogadoSexo: '', abogadoCedula: '', abogadoMatricula: '', abogadoDomicilio: '',
+    whatsappModo: 'wame', datosPago: ''
   };
   function ajuste(clave){
     const v = db.ajustes ? db.ajustes[clave] : undefined;
@@ -346,42 +348,257 @@
   window.addEventListener('scroll', closeRowMenus, true);
   window.addEventListener('resize', closeRowMenus);
 
+  // ---------- Concordancia de género en los documentos ----------
+  // Cada persona guarda su sexo: 'M' o 'F' (el propietario también 'E',
+  // empresa, que concuerda en femenino: "la sociedad comercial"). Con varias
+  // personas se usa el plural, masculino si hay algún hombre. Si a alguien le
+  // falta el dato, los campos que dependen de él quedan sin rellenar (en
+  // amarillo) en vez de imprimir un "el señor" equivocado.
+  function generoDe(personas){
+    const ps = personas.filter(Boolean);
+    if (!ps.length || ps.some(p => !['M', 'F', 'E'].includes(p.sexo))) return null;
+    const fem = ps.every(p => p.sexo !== 'M');
+    return ps.length > 1 ? (fem ? 'FP' : 'MP') : (fem ? 'F' : 'M');
+  }
+  // Plural de una palabra o frase: "el inquilino obligado" -> "los inquilinos
+  // obligados". Se detiene en la primera preposición: "obligada al pago" ->
+  // "obligadas al pago".
+  const PLURAL_FIJO = { el:'los', la:'las', un:'unos', una:'unas' };
+  const SIN_PLURAL = new Set(['y', 'e', 'o', 'u', 'su', 'se', 'lo', 'mayor', 'edad']);
+  const FIN_PLURAL = new Set(['a', 'al', 'de', 'del', 'en', 'por', 'con', 'para', 'que', 'sin', 'según', 'hasta', 'desde']);
+  function pluralPalabra(w){
+    const lw = w.toLowerCase();
+    if (PLURAL_FIJO[lw]) return PLURAL_FIJO[lw];
+    if (SIN_PLURAL.has(lw) || !/[a-záéíóúñ]$/i.test(w)) return w;
+    if (/[aeiouáéó]$/i.test(w)) return w + 's';
+    if (/[íú]$/i.test(w)) return w + 'es';
+    if (/z$/i.test(w)) return w.slice(0, -1) + 'ces';
+    const sinTilde = w.replace(/á([a-z]+)$/, 'a$1').replace(/é([a-z]+)$/, 'e$1').replace(/í([a-z]+)$/, 'i$1').replace(/ó([a-z]+)$/, 'o$1').replace(/ú([a-z]+)$/, 'u$1');
+    return sinTilde + 'es';
+  }
+  function pluralFrase(s){
+    const palabras = String(s || '').split(' ');
+    const corte = palabras.findIndex(w => FIN_PLURAL.has(w.toLowerCase()));
+    const hasta = corte === -1 ? palabras.length : corte;
+    return palabras.map((w, i) => i < hasta ? pluralPalabra(w) : w).join(' ');
+  }
+  // formas: [masculino, femenino, masculino plural, femenino plural] (los plurales, opcionales).
+  function concordar(g, formas){
+    if (!g) return '';
+    const [m, f, mp, fp] = formas;
+    return ({ M: m, F: f, MP: mp || pluralFrase(m), FP: fp || pluralFrase(f || m) })[g] || '';
+  }
+
+  // Nacionalidad en el género de la persona: "dominicana" -> "dominicano" para un hombre.
+  const NACIONALIDAD_ESPECIAL = { 'alemán':'alemana', 'catalán':'catalana', 'japonés':'japonesa' };
+  const NACIONALIDAD_FIJA = new Set(['belga', 'croata', 'vietnamita', 'persa', 'maya', 'israelita']);
+  function formasNacionalidad(texto){
+    const t = String(texto || '').trim().toLowerCase();
+    if (!t) return null;
+    const especial = Object.entries(NACIONALIDAD_ESPECIAL).find(([m, f]) => t === m || t === f);
+    if (especial) return [especial[0], especial[1]];
+    if (NACIONALIDAD_FIJA.has(t) || /(e|í|ú)$/.test(t)) return [t, t]; // estadounidense, canadiense, iraní
+    if (/és$/.test(t)) return [t, t.replace(/és$/, 'esa')];               // francés, inglés, portugués
+    if (/esa$/.test(t)) return [t.replace(/esa$/, 'és'), t];
+    if (/ola$/.test(t)) return [t.slice(0, -1), t];                       // española
+    if (/[oa]$/.test(t)) return [t.slice(0, -1) + 'o', t.slice(0, -1) + 'a'];
+    if (/l$/.test(t)) return [t, t + 'a'];                                 // español
+    return [t, t];
+  }
+  function nacionalidadDe(personas){
+    const g = generoDe(personas);
+    const formas = personas.map(p => formasNacionalidad(p.nacionalidad));
+    if (!g || formas.some(f => !f)) return '';
+    // Todos de la misma nacionalidad: una sola palabra ("dominicanos"); si no, cada uno la suya.
+    if (formas.every(f => f[0] === formas[0][0])) return concordar(g, formas[0]);
+    return listaY(personas.map((p, i) => concordar(generoDe([p]), formas[i])));
+  }
+  // Estado civil guardado como "Soltero/a", "Casado/a"...
+  function formasEstadoCivil(texto){
+    const t = String(texto || '').trim().toLowerCase();
+    if (!t) return null;
+    if (t === 'unión libre') return ['en unión libre', 'en unión libre', 'en unión libre', 'en unión libre'];
+    const m = t.match(/^([a-záéíóúñ]+)o\/a$/);
+    return m ? [m[1] + 'o', m[1] + 'a'] : [t, t, t, t];
+  }
+  function estadoCivilDe(personas){
+    const g = generoDe(personas);
+    const formas = personas.map(p => formasEstadoCivil(p.estadoCivil));
+    if (!g || formas.some(f => !f)) return '';
+    if (formas.every(f => f[0] === formas[0][0])) return concordar(g, formas[0]);
+    return listaY(personas.map((p, i) => concordar(generoDe([p]), formas[i])));
+  }
+  function listaY(xs){
+    const v = xs.filter(Boolean);
+    return v.length > 1 ? v.slice(0, -1).join(', ') + ' y ' + v[v.length - 1] : (v[0] || '');
+  }
+  const esCedula = (doc) => /^\d{3}-?\d{7}-?\d$/.test(String(doc || '').trim());
+
+  // "el señor JUAN PÉREZ, dominicano, mayor de edad, casado, comerciante,
+  // portador de la cédula de identidad y electoral No. 001-1234567-3,
+  // domiciliado y residente en ..." ('' si falta el sexo o el nombre).
+  function generalesDe(p){
+    const g = generoDe([p]);
+    if (!g || !p.nombre) return '';
+    if (p.sexo === 'E') {
+      const rep = p.representante ? generalesDe({ nombre: p.representante, sexo: p.representanteSexo, documento: p.representanteDocumento }) : '';
+      return ['la sociedad comercial ' + p.nombre.toUpperCase(),
+        p.documento ? 'RNC No. ' + p.documento : '',
+        p.direccion ? 'con domicilio social en ' + p.direccion : '',
+        p.representante ? 'debidamente representada por ' + (rep || p.representante.toUpperCase()) : ''].filter(Boolean).join(', ');
+    }
+    const partes = [concordar(g, ['el señor', 'la señora']) + ' ' + p.nombre.toUpperCase()];
+    if (p.nacionalidad) partes.push(nacionalidadDe([p]));
+    partes.push('mayor de edad');
+    if (p.estadoCivil) partes.push(estadoCivilDe([p]));
+    if (p.ocupacion) partes.push(String(p.ocupacion).trim().toLowerCase());
+    if (p.documento) partes.push(concordar(g, ['portador', 'portadora']) + (esCedula(p.documento) ? ' de la cédula de identidad y electoral No. ' : ' del documento de identidad No. ') + p.documento);
+    if (p.direccion) partes.push(concordar(g, ['domiciliado y residente', 'domiciliada y residente']) + ' en ' + p.direccion);
+    return partes.filter(Boolean).join(', ');
+  }
+  function generalesDeVarios(personas){
+    const gs = personas.map(generalesDe);
+    if (!gs.length || gs.some(x => !x)) return '';
+    return gs.length > 1 ? gs.slice(0, -1).join('; ') + '; y ' + gs[gs.length - 1] : gs[0];
+  }
+  function generalesAbogado(a){
+    const g = generoDe([a]);
+    if (!g || !a.nombre) return '';
+    return [concordar(g, ['el Licenciado', 'la Licenciada']) + ' ' + a.nombre.toUpperCase(),
+      concordar(g, ['abogado de los tribunales de la República', 'abogada de los tribunales de la República']),
+      a.documento ? concordar(g, ['portador', 'portadora']) + ' de la cédula de identidad y electoral No. ' + a.documento : '',
+      a.matricula ? concordar(g, ['matriculado', 'matriculada']) + ' en el Colegio de Abogados de la República Dominicana con el No. ' + a.matricula : '',
+      a.direccion ? 'con estudio profesional abierto en ' + a.direccion : ''].filter(Boolean).join(', ');
+  }
+
+  // ---------- Fechas, plazos y montos en letras ----------
+  // "a los veintinueve (29) días del mes de octubre del año dos mil veintiséis (2026)"
+  function fechaEnLetras(s){
+    if (!s) return '';
+    const d = parseDate(s), dia = d.getDate(), anio = d.getFullYear();
+    return (dia === 1 ? 'al primer (1er.) día' : 'a los ' + apocope(numeroEnLetras(dia)) + ' (' + dia + ') días') +
+      ' del mes de ' + MESES[d.getMonth()] + ' del año ' + numeroEnLetras(anio) + ' (' + anio + ')';
+  }
+  // 12 -> "un (1) año"; 18 -> "dieciocho (18) meses"
+  function duracionEnLetras(meses){
+    if (!meses) return '';
+    if (meses % 12 === 0) { const a = meses / 12; return apocope(numeroEnLetras(a)) + ' (' + a + ') ' + (a === 1 ? 'año' : 'años'); }
+    return apocope(numeroEnLetras(meses)) + ' (' + meses + ') ' + (meses === 1 ? 'mes' : 'meses');
+  }
+  const diaEnLetras = (n) => !n ? '' : (Number(n) === 1 ? 'primero (1ro.)' : numeroEnLetras(n) + ' (' + n + ')');
+  const ubicacionDe = (b) => b ? [b.direccion, b.sector, b.municipio, b.provincia].map(x => String(x || '').trim()).filter(Boolean).join(', ') : '';
+  const pctTexto = (n) => Number(n) > 0 ? fmtNumber(n).replace(/[.,]00$/, '') + '%' : '';
+  const mayus = (s) => s ? String(s).toUpperCase() : '';
+
   // ---------- Datos del contrato que se pueden poner en el documento ----------
   // "label" es el nombre sugerido al insertar un campo en el editor; los
   // "aliases" son otras formas en que un modelo existente puede haberlo
-  // llamado. La comparación ignora acentos y mayúsculas.
+  // llamado. La comparación ignora acentos y mayúsculas. Contexto (x):
+  // c contrato, k caso, t inquilino principal, inqs todos los inquilinos,
+  // f fiador, p propietario, u apartamento, b edificio, ab abogado.
+  // Los de nacionalidad y estado civil sin sexo indicado dejan el texto tal cual.
   const VARIABLES = [
+    // Inquilinos
     { label:'Nombre del inquilino', aliases:['inquilino','arrendatario','nombre del arrendatario','nombre inquilino','nombre completo del inquilino'], get: x => x.t.nombre },
+    { label:'Nombre del inquilino en mayúsculas', aliases:['inquilino en mayusculas','arrendatario en mayusculas'], get: x => mayus(x.t.nombre) },
+    { label:'Generales del inquilino', aliases:['generales de los inquilinos','generales del arrendatario','calidades del inquilino','comparecencia del inquilino'], get: x => generalesDeVarios(x.inqs) },
+    { label:'Tratamiento del inquilino', aliases:['el senor inquilino','senor o senora inquilino'], get: x => concordar(generoDe(x.inqs), ['el señor', 'la señora', 'los señores', 'las señoras']) },
+    { label:'El inquilino', aliases:['la inquilina','rol del inquilino'], get: x => concordar(generoDe(x.inqs), ['el inquilino', 'la inquilina']) },
+    { label:'EL INQUILINO en mayúsculas', aliases:['el inquilino en mayusculas'], get: x => mayus(concordar(generoDe(x.inqs), ['el inquilino', 'la inquilina'])) },
+    { label:'El arrendatario', aliases:['la arrendataria'], get: x => concordar(generoDe(x.inqs), ['el arrendatario', 'la arrendataria']) },
+    { label:'EL ARRENDATARIO en mayúsculas', aliases:['el arrendatario en mayusculas'], get: x => mayus(concordar(generoDe(x.inqs), ['el arrendatario', 'la arrendataria'])) },
+    { label:'Domiciliado (inquilino)', aliases:['domiciliado inquilino'], get: x => concordar(generoDe(x.inqs), ['domiciliado', 'domiciliada']) },
+    { label:'Portador (inquilino)', aliases:['portador inquilino'], get: x => concordar(generoDe(x.inqs), ['portador', 'portadora', 'portadores', 'portadoras']) },
+    { label:'Mayor de edad (inquilino)', aliases:['mayor de edad'], get: x => concordar(generoDe(x.inqs), ['mayor de edad', 'mayor de edad', 'mayores de edad', 'mayores de edad']) },
     { label:'Documento del inquilino', aliases:['cedula','cedula del inquilino','documento','pasaporte','cedula del arrendatario','documento del arrendatario'], get: x => x.t.documento },
-    { label:'Nacionalidad del inquilino', aliases:['nacionalidad','nacionalidad del arrendatario'], get: x => x.t.nacionalidad },
-    { label:'Estado civil del inquilino', aliases:['estado civil','estado civil del arrendatario'], get: x => x.t.estadoCivil },
+    { label:'Nacionalidad del inquilino', aliases:['nacionalidad','nacionalidad del arrendatario'], get: x => x.t.sexo ? nacionalidadDe(x.inqs) : x.t.nacionalidad },
+    { label:'Estado civil del inquilino', aliases:['estado civil','estado civil del arrendatario'], get: x => x.t.sexo ? estadoCivilDe(x.inqs) : x.t.estadoCivil },
     { label:'Ocupación del inquilino', aliases:['ocupacion','profesion','profesion del inquilino'], get: x => x.t.ocupacion },
     { label:'Teléfono del inquilino', aliases:['telefono','telefono del arrendatario'], get: x => x.t.telefono },
     { label:'Correo del inquilino', aliases:['correo','email','correo electronico'], get: x => x.t.email },
     { label:'Domicilio del inquilino', aliases:['domicilio','domicilio del arrendatario','direccion del inquilino'], get: x => x.t.direccion },
     { label:'Todos los inquilinos', aliases:['inquilinos','arrendatarios','nombres de los inquilinos'], get: x => nombresInquilinos(x.c) },
+    { label:'Todos los inquilinos en mayúsculas', aliases:['inquilinos en mayusculas'], get: x => mayus(nombresInquilinos(x.c)) },
     { label:'Inquilinos con sus documentos', aliases:['inquilinos y documentos','arrendatarios y cedulas'],
       get: x => inquilinosDe(x.c).map(t => t.nombre + (t.documento ? ', documento ' + t.documento : '')).join('; ') },
+    // Fiador
     { label:'Nombre del fiador', aliases:['fiador','garante','nombre del garante'], get: x => x.c.fiadorNombre },
+    { label:'Nombre del fiador en mayúsculas', aliases:['fiador en mayusculas'], get: x => mayus(x.c.fiadorNombre) },
+    { label:'Generales del fiador', aliases:['generales del garante','calidades del fiador'], get: x => x.f.nombre ? generalesDe(x.f) : '' },
+    { label:'Tratamiento del fiador', aliases:[], get: x => concordar(generoDe([x.f]), ['el señor', 'la señora']) },
+    { label:'El fiador', aliases:['la fiadora','el garante'], get: x => concordar(generoDe([x.f]), ['el fiador', 'la fiadora']) },
     { label:'Documento del fiador', aliases:['cedula del fiador','cedula del garante'], get: x => x.c.fiadorDocumento },
+    { label:'Nacionalidad del fiador', aliases:[], get: x => x.f.sexo ? nacionalidadDe([x.f]) : x.f.nacionalidad },
+    { label:'Estado civil del fiador', aliases:[], get: x => x.f.sexo ? estadoCivilDe([x.f]) : x.f.estadoCivil },
     { label:'Domicilio del fiador', aliases:['direccion del fiador','domicilio del garante'], get: x => x.c.fiadorDireccion },
     { label:'Teléfono del fiador', aliases:['telefono del fiador'], get: x => x.c.fiadorTelefono },
-    { label:'Recargo por mora', aliases:['mora','penalidad','recargo'], get: x => hasMora(x.c) ? moraLabel(x.c) : '' },
+    // Propietario
     { label:'Nombre del propietario', aliases:['propietario','arrendador','nombre del arrendador'], get: x => x.p && x.p.nombre },
-    { label:'Documento del propietario', aliases:['cedula del propietario','cedula del arrendador','documento del arrendador'], get: x => x.p && x.p.documento },
+    { label:'Nombre del propietario en mayúsculas', aliases:['propietario en mayusculas','arrendador en mayusculas'], get: x => x.p && mayus(x.p.nombre) },
+    { label:'Generales del propietario', aliases:['generales del arrendador','calidades del propietario','comparecencia del propietario'], get: x => x.p ? generalesDe(x.p) : '' },
+    { label:'Tratamiento del propietario', aliases:[], get: x => x.p && (x.p.sexo === 'E' ? 'la sociedad comercial' : concordar(generoDe([x.p]), ['el señor', 'la señora'])) },
+    { label:'El propietario', aliases:['la propietaria'], get: x => x.p && concordar(generoDe([x.p]), ['el propietario', 'la propietaria']) },
+    { label:'EL PROPIETARIO en mayúsculas', aliases:['el propietario en mayusculas'], get: x => x.p && mayus(concordar(generoDe([x.p]), ['el propietario', 'la propietaria'])) },
+    { label:'El arrendador', aliases:['la arrendadora'], get: x => x.p && concordar(generoDe([x.p]), ['el arrendador', 'la arrendadora']) },
+    { label:'EL ARRENDADOR en mayúsculas', aliases:['el arrendador en mayusculas'], get: x => x.p && mayus(concordar(generoDe([x.p]), ['el arrendador', 'la arrendadora'])) },
+    { label:'Domiciliado (propietario)', aliases:[], get: x => x.p && concordar(generoDe([x.p]), ['domiciliado', 'domiciliada']) },
+    { label:'Documento del propietario', aliases:['cedula del propietario','cedula del arrendador','documento del arrendador','rnc del propietario','rnc'], get: x => x.p && x.p.documento },
+    { label:'Nacionalidad del propietario', aliases:[], get: x => x.p && (x.p.sexo ? nacionalidadDe([x.p]) : x.p.nacionalidad) },
+    { label:'Estado civil del propietario', aliases:[], get: x => x.p && (x.p.sexo ? estadoCivilDe([x.p]) : x.p.estadoCivil) },
+    { label:'Ocupación del propietario', aliases:['profesion del propietario'], get: x => x.p && x.p.ocupacion },
     { label:'Domicilio del propietario', aliases:['direccion del propietario','domicilio del arrendador'], get: x => x.p && x.p.direccion },
+    { label:'Teléfono del propietario', aliases:['telefono del propietario','telefono del arrendador'], get: x => x.p && x.p.telefono },
+    { label:'Correo del propietario', aliases:['email del propietario'], get: x => x.p && x.p.email },
+    { label:'Banco del propietario', aliases:['banco'], get: x => x.p && x.p.banco },
+    { label:'Cuenta del propietario', aliases:['cuenta','numero de cuenta','cuenta bancaria'], get: x => x.p && x.p.cuenta },
+    { label:'Titular de la cuenta', aliases:['titular'], get: x => x.p && (x.p.titular || x.p.nombre) },
+    { label:'Representante del propietario', aliases:['representante','representante legal'], get: x => x.p && x.p.representante },
+    { label:'Documento del representante', aliases:['cedula del representante'], get: x => x.p && x.p.representanteDocumento },
+    // Abogado (Configuración)
+    { label:'Nombre del abogado', aliases:['abogado','abogada','nombre de la abogada'], get: x => x.ab.nombre },
+    { label:'Generales del abogado', aliases:['calidades del abogado','generales de la abogada'], get: x => generalesAbogado(x.ab) },
+    { label:'Tratamiento del abogado', aliases:['licenciado'], get: x => concordar(generoDe([x.ab]), ['el Lic.', 'la Licda.']) },
+    { label:'Cédula del abogado', aliases:['documento del abogado'], get: x => x.ab.documento },
+    { label:'Matrícula del abogado', aliases:['matricula','matricula del colegio de abogados','numero de matricula'], get: x => x.ab.matricula },
+    { label:'Domicilio profesional del abogado', aliases:['estudio profesional','domicilio del abogado'], get: x => x.ab.direccion },
+    { label:'Nombre del despacho', aliases:['despacho','bufete'], get: () => ajuste('despacho') },
+    { label:'Teléfono del despacho', aliases:['telefono del abogado','telefono del bufete'], get: () => ajuste('despachoTelefono') },
+    // Inmueble
     { label:'Edificio', aliases:['nombre del edificio','residencial','inmueble'], get: x => x.b && x.b.nombre },
     { label:'Dirección del inmueble', aliases:['direccion','direccion del edificio','ubicacion'], get: x => x.b && x.b.direccion },
+    { label:'Ubicación completa del inmueble', aliases:['direccion completa','ubicacion completa'], get: x => ubicacionDe(x.b) },
+    { label:'Sector', aliases:['sector del inmueble','barrio'], get: x => x.b && x.b.sector },
+    { label:'Municipio', aliases:['municipio del inmueble','ciudad'], get: x => x.b && x.b.municipio },
+    { label:'Provincia', aliases:['provincia del inmueble'], get: x => x.b && x.b.provincia },
     { label:'Apartamento', aliases:['unidad','numero de apartamento','apartamento numero','apto','local'], get: x => x.u && x.u.identificador },
+    { label:'Tipo de inmueble', aliases:['tipo de unidad','tipo'], get: x => x.u && x.u.tipo && x.u.tipo.toLowerCase() },
+    { label:'Piso', aliases:['nivel','planta'], get: x => x.u && x.u.piso != null ? String(x.u.piso) : '' },
+    { label:'Habitaciones', aliases:['cantidad de habitaciones','dormitorios'], get: x => x.u && x.u.habitaciones ? String(x.u.habitaciones) : '' },
+    { label:'Baños', aliases:['banos','cantidad de banos'], get: x => x.u && x.u.banos ? String(x.u.banos) : '' },
+    // Montos
     { label:'Monto del alquiler', aliases:['renta','alquiler','monto','precio','canon','mensualidad','renta mensual'], get: x => fmtMoney(x.c.monto, x.c.moneda) },
-    { label:'Depósito', aliases:['deposito','fianza','garantia','deposito de garantia'], get: x => x.c.deposito != null ? fmtMoney(x.c.deposito, x.c.moneda) : '' },
-    { label:'Día de pago', aliases:['dia de pago','fecha de pago'], get: x => x.c.diaPago ? String(x.c.diaPago) : '' },
-    { label:'Fecha de inicio', aliases:['inicio','fecha inicio','fecha de inicio del contrato'], get: x => fmtDateLong(x.c.fechaInicio) },
-    { label:'Fecha de fin', aliases:['fin','fecha fin','fecha de vencimiento','vencimiento','fecha de terminacion'], get: x => fmtDateLong(x.c.fechaFin) },
-    { label:'Duración del contrato', aliases:['duracion','plazo','vigencia'], get: x => { const m = monthsOf(x.c.fechaInicio, x.c.fechaFin); return m ? plural(m, 'mes', 'meses') : ''; } },
-    { label:'Fecha de hoy', aliases:['fecha','fecha actual','fecha del contrato'], get: () => fmtDateLong(todayStr()) },
-    { label:'Aumento anual', aliases:['porcentaje de aumento','aumento'], get: x => Number(x.c.aumentoPct) > 0 ? fmtNumber(x.c.aumentoPct).replace(/[.,]00$/, '') + '%' : '' },
     { label:'Monto del alquiler en letras', aliases:['alquiler en letras','renta en letras','monto en letras'], get: x => montoEnLetras(x.c.monto, x.c.moneda) },
+    { label:'Depósito', aliases:['deposito','fianza','garantia','deposito de garantia'], get: x => x.c.deposito != null ? fmtMoney(x.c.deposito, x.c.moneda) : '' },
+    { label:'Depósito en letras', aliases:['deposito en letras','fianza en letras'], get: x => x.c.deposito != null ? montoEnLetras(x.c.deposito, x.c.moneda) : '' },
+    { label:'Moneda', aliases:['moneda del contrato'], get: x => NOMBRE_MONEDA[x.c.moneda] || '' },
+    { label:'ITBIS del alquiler', aliases:['itbis','porcentaje de itbis'], get: x => pctTexto(x.c.itbis) },
+    { label:'Retención de ISR', aliases:['retencion','isr','retencion del isr'], get: x => pctTexto(x.c.retencionIsr) },
+    { label:'Recargo por mora', aliases:['mora','penalidad','recargo'], get: x => hasMora(x.c) ? moraLabel(x.c) : '' },
+    { label:'Días de gracia', aliases:['dias de gracia','plazo de gracia'], get: x => hasMora(x.c) && x.c.moraGracia != null ? plural(Number(x.c.moraGracia), 'día', 'días') : '' },
+    { label:'Aumento anual', aliases:['porcentaje de aumento','aumento'], get: x => pctTexto(x.c.aumentoPct) },
+    { label:'Aumento cada', aliases:['frecuencia del aumento'], get: x => Number(x.c.aumentoPct) > 0 ? duracionEnLetras(Number(x.c.aumentoCada) || 12) : '' },
+    // Fechas y plazos
+    { label:'Día de pago', aliases:['dia de pago','fecha de pago'], get: x => x.c.diaPago ? String(x.c.diaPago) : '' },
+    { label:'Día de pago en letras', aliases:['dia de pago en letras'], get: x => diaEnLetras(x.c.diaPago) },
+    { label:'Fecha de inicio', aliases:['inicio','fecha inicio','fecha de inicio del contrato'], get: x => fmtDateLong(x.c.fechaInicio) },
+    { label:'Fecha de inicio en letras', aliases:['inicio en letras'], get: x => fechaEnLetras(x.c.fechaInicio) },
+    { label:'Fecha de fin', aliases:['fin','fecha fin','fecha de vencimiento','vencimiento','fecha de terminacion'], get: x => fmtDateLong(x.c.fechaFin) },
+    { label:'Fecha de fin en letras', aliases:['vencimiento en letras','fin en letras'], get: x => fechaEnLetras(x.c.fechaFin) },
+    { label:'Duración del contrato', aliases:['duracion','plazo','vigencia'], get: x => { const m = monthsOf(x.c.fechaInicio, x.c.fechaFin); return m ? plural(m, 'mes', 'meses') : ''; } },
+    { label:'Duración en letras', aliases:['duracion en letras','plazo en letras','vigencia en letras'], get: x => duracionEnLetras(monthsOf(x.c.fechaInicio, x.c.fechaFin)) },
+    { label:'Fecha de hoy', aliases:['fecha','fecha actual','fecha del contrato'], get: () => fmtDateLong(todayStr()) },
+    { label:'Fecha de hoy en letras', aliases:['fecha en letras','fecha actual en letras'], get: () => fechaEnLetras(todayStr()) },
+    // Deuda y caso
     { label:'Deuda total', aliases:['deuda','monto adeudado','suma adeudada','total adeudado'], get: x => { const d = deudaDe(x.c); return d.monto > 0 ? fmtMoney(d.monto, x.c.moneda) : ''; } },
     { label:'Deuda en letras', aliases:['monto adeudado en letras','suma adeudada en letras'], get: x => { const d = deudaDe(x.c); return d.monto > 0 ? montoEnLetras(d.monto, x.c.moneda) : ''; } },
     { label:'Meses adeudados', aliases:['meses atrasados','cantidad de meses adeudados'], get: x => { const d = deudaDe(x.c); return d.meses ? plural(d.meses, 'mes', 'meses') : ''; } },
@@ -389,23 +606,96 @@
     { label:'Tribunal', aliases:['juzgado','juzgado de paz','tribunal apoderado'], get: x => x.k && x.k.tribunal },
     { label:'Número de expediente', aliases:['expediente','no. de expediente'], get: x => x.k && x.k.numeroExpediente },
     { label:'Alguacil', aliases:['ministerial','nombre del alguacil'], get: x => x.k && x.k.alguacil },
-    { label:'Nombre del despacho', aliases:['despacho','bufete','abogado'], get: () => ajuste('despacho') }
+    // Cliente y caso (procesos de clientes; en los de un contrato, el cliente es el propietario)
+    { label:'Nombre del cliente', aliases:['cliente','nombre de la clienta','requeriente','demandante'], get: x => x.cl && x.cl.nombre },
+    { label:'Nombre del cliente en mayúsculas', aliases:['cliente en mayusculas'], get: x => x.cl && mayus(x.cl.nombre) },
+    { label:'Generales del cliente', aliases:['calidades del cliente','generales de la clienta'], get: x => x.cl ? generalesDe(x.cl) : '' },
+    { label:'Tratamiento del cliente', aliases:[], get: x => x.cl && (x.cl.sexo === 'E' ? 'la sociedad comercial' : concordar(generoDe([x.cl]), ['el señor', 'la señora'])) },
+    { label:'Documento del cliente', aliases:['cedula del cliente','rnc del cliente'], get: x => x.cl && x.cl.documento },
+    { label:'Domicilio del cliente', aliases:['direccion del cliente'], get: x => x.cl && x.cl.direccion },
+    { label:'Teléfono del cliente', aliases:['telefono del cliente'], get: x => x.cl && x.cl.telefono },
+    { label:'Representante del cliente', aliases:[], get: x => x.cl && x.cl.representante },
+    { label:'Proceso', aliases:['tipo de proceso','tipo de caso'], get: x => x.k && tipoCasoLabel(x.k.tipo) },
+    { label:'Persona que viaja', aliases:['nombre del menor','menor que viaja','nombre de la persona que viaja','beneficiario','viajero'], get: x => x.k && (x.k.beneficiario || (x.cl && x.cl.nombre)) },
+    { label:'Persona que viaja en mayúsculas', aliases:['nombre del menor en mayusculas'], get: x => x.k && mayus(x.k.beneficiario || (x.cl && x.cl.nombre)) },
+    { label:'Pasaporte de la persona que viaja', aliases:['pasaporte del menor','pasaporte','numero de pasaporte'], get: x => x.k && x.k.pasaporte },
+    { label:'Destino del viaje', aliases:['destino','pais de destino'], get: x => x.k && x.k.destino },
+    { label:'Fecha del viaje', aliases:['fecha de salida','fecha de viaje'], get: x => x.k && x.k.fechaViaje && fmtDateLong(x.k.fechaViaje) },
+    { label:'Fecha de regreso', aliases:['fecha de retorno'], get: x => x.k && x.k.fechaRegreso && fmtDateLong(x.k.fechaRegreso) },
+    { label:'Acompañante del menor', aliases:['acompanante'], get: x => x.k && procesoDe(x.k.tipo).value === 'salida-menor' && x.k.contraparte },
+    { label:'Contraparte', aliases:['demandado','requerido','ocupante','emisor del cheque'], get: x => x.k && x.k.contraparte },
+    { label:'Contraparte en mayúsculas', aliases:['demandado en mayusculas'], get: x => x.k && mayus(x.k.contraparte) },
+    { label:'Inmueble del caso', aliases:['parcela','matricula del inmueble','inmueble objeto del caso'], get: x => x.k && x.k.inmueble },
+    { label:'Monto reclamado', aliases:['suma reclamada','monto del cheque'], get: x => x.k && x.k.monto != null ? fmtMoney(x.k.monto, x.k.moneda) : '' },
+    { label:'Monto reclamado en letras', aliases:['suma reclamada en letras','monto del cheque en letras'], get: x => x.k && x.k.monto != null ? montoEnLetras(x.k.monto, x.k.moneda) : '' },
+    // Contrato de servicios (honorarios del caso)
+    { label:'Honorarios', aliases:['honorarios acordados','monto de los honorarios'], get: x => {
+      const h = x.k && x.k.honorarios; if (!h || !h.tipo) return '';
+      const mon = h.moneda || ajuste('moneda');
+      return h.tipo === 'cuota-litis' ? fmtNumber(h.porcentaje).replace(/[.,]00$/, '') + '% de lo que se obtenga' : fmtMoney(h.monto, mon) + (h.tipo === 'iguala' ? ' mensuales' : '');
+    } },
+    { label:'Honorarios en letras', aliases:['honorarios acordados en letras'], get: x => {
+      const h = x.k && x.k.honorarios; if (!h || !h.tipo) return '';
+      if (h.tipo === 'cuota-litis') { const n = Number(h.porcentaje) || 0; return (Number.isInteger(n) ? numeroEnLetras(n) : fmtNumber(n)) + ' por ciento (' + fmtNumber(n).replace(/[.,]00$/, '') + '%)'; }
+      return montoEnLetras(h.monto, h.moneda || ajuste('moneda')) + (h.tipo === 'iguala' ? ' mensuales' : '');
+    } },
+    { label:'Porcentaje de cuota litis', aliases:['cuota litis','porcentaje de honorarios'], get: x => x.k && x.k.honorarios && x.k.honorarios.tipo === 'cuota-litis' ? fmtNumber(x.k.honorarios.porcentaje).replace(/[.,]00$/, '') + '%' : '' },
+    { label:'Fecha del contrato de servicios', aliases:['fecha de los honorarios'], get: x => x.k && x.k.honorarios && x.k.honorarios.desde ? fmtDateLong(x.k.honorarios.desde) : '' }
   ];
   const VARIABLE_INDEX = new Map();
   VARIABLES.forEach(v => [v.label].concat(v.aliases).forEach(name => VARIABLE_INDEX.set(normalize(name), v)));
 
+  // Campo libre que concuerda con una persona: "Inquilino: obligado/obligada"
+  // (o con plurales: "obligado/obligada/obligados/obligadas"). Sirve para
+  // cualquier palabra del modelo que cambie con el sexo o el número.
+  const PERSONAS_CONCORDANCIA = { inquilino:'inqs', inquilinos:'inqs', inquilina:'inqs', arrendatario:'inqs', arrendatarios:'inqs',
+    propietario:'p', propietaria:'p', arrendador:'p', fiador:'f', fiadora:'f', garante:'f', abogado:'ab', abogada:'ab', cliente:'cl', clienta:'cl' };
+  function campoConcordado(label, ctx){
+    const m = String(label || '').match(/^\s*([a-záéíóúñ]+)\s*:\s*(.+\/.+)$/i);
+    const quien = m && PERSONAS_CONCORDANCIA[normalize(m[1])];
+    if (!quien) return null;
+    const formas = m[2].split('/').map(s => s.trim());
+    const personas = quien === 'inqs' ? (ctx.inqs || []) : [ctx[quien]];
+    return concordar(generoDe(personas.filter(Boolean)), formas) || null;
+  }
+
   function fillEditorFromContract(c, caso){
     const ctx = { c, k: caso || null, t: byId(db.inquilinos, c.inquilinoId) || {}, u: byId(db.unidades, c.unidadId) };
+    ctx.inqs = inquilinosDe(c);
     ctx.b = edificioDe(ctx.u);
     ctx.p = propietarioDe(ctx.u);
+    ctx.f = { nombre: c.fiadorNombre, sexo: c.fiadorSexo, nacionalidad: c.fiadorNacionalidad, estadoCivil: c.fiadorEstadoCivil, documento: c.fiadorDocumento, direccion: c.fiadorDireccion };
+    ctx.ab = abogadoCtx();
+    ctx.cl = caso && caso.clienteId ? clienteDe(caso.clienteId) : ctx.p;
     return ed.fillFields(label => {
       const variable = VARIABLE_INDEX.get(normalize(label));
-      return variable ? (variable.get(ctx) || null) : null;
+      if (variable) return variable.get(ctx) || null;
+      return campoConcordado(label, ctx);
+    });
+  }
+  function abogadoCtx(){
+    return { nombre: ajuste('abogadoNombre'), sexo: ajuste('abogadoSexo'), documento: ajuste('abogadoCedula'), matricula: ajuste('abogadoMatricula'), direccion: ajuste('abogadoDomicilio') };
+  }
+  // Acto de un caso de un cliente (sin contrato): solo los campos que no
+  // dependen de un contrato (cliente, caso, abogado, despacho y fechas).
+  const CAMPOS_SIN_CONTRATO = new Set(['Nombre del cliente', 'Nombre del cliente en mayúsculas', 'Generales del cliente', 'Tratamiento del cliente', 'Documento del cliente',
+    'Domicilio del cliente', 'Teléfono del cliente', 'Representante del cliente', 'Proceso', 'Persona que viaja', 'Persona que viaja en mayúsculas',
+    'Pasaporte de la persona que viaja', 'Destino del viaje', 'Fecha del viaje', 'Fecha de regreso', 'Acompañante del menor', 'Contraparte', 'Contraparte en mayúsculas', 'Inmueble del caso',
+    'Monto reclamado', 'Monto reclamado en letras', 'Tribunal', 'Número de expediente', 'Alguacil', 'Nombre del abogado', 'Generales del abogado',
+    'Tratamiento del abogado', 'Cédula del abogado', 'Matrícula del abogado', 'Domicilio profesional del abogado', 'Nombre del despacho', 'Teléfono del despacho',
+    'Fecha de hoy', 'Fecha de hoy en letras', 'Honorarios', 'Honorarios en letras', 'Porcentaje de cuota litis', 'Fecha del contrato de servicios']);
+  function fillEditorFromCaso(k){
+    const ctx = { k, c: null, cl: clienteDe(k.clienteId), ab: abogadoCtx() };
+    return ed.fillFields(label => {
+      const variable = VARIABLE_INDEX.get(normalize(label));
+      if (variable) return CAMPOS_SIN_CONTRATO.has(variable.label) ? (variable.get(ctx) || null) : null;
+      return campoConcordado(label, ctx);
     });
   }
 
   const suggestions = $('fieldLabelSuggestions');
-  if (suggestions) suggestions.innerHTML = VARIABLES.map(v => '<option value="' + esc(v.label) + '"></option>').join('');
+  if (suggestions) suggestions.innerHTML = VARIABLES.map(v => '<option value="' + esc(v.label) + '"></option>').join('') +
+    ['Inquilino: obligado/obligada', 'Propietario: obligado/obligada', 'Fiador: obligado/obligada', 'Cliente: obligado/obligada'].map(v => '<option value="' + esc(v) + '"></option>').join('');
 
   // ---------- Navegación ----------
   const VIEW_KEY = 'renthouse.vista';
@@ -413,31 +703,60 @@
     resumen:'Resumen', propietarios:'Propietarios', edificios:'Edificios', unidades:'Apartamentos',
     inquilinos:'Inquilinos', contratos:'Contratos', mantenimiento:'Mantenimiento',
     cobros:'Cobros', gastos:'Gastos', liquidaciones:'Liquidaciones', balance:'Balance', reportes:'Reportes',
-    casos:'Casos de cobro y desalojo', agenda:'Agenda',
+    casos:'Casos', clientes:'Clientes', agenda:'Agenda',
     configuracion:'Configuración',
     redactor:'Redactor de contratos'
   };
   let activeView = 'resumen';
   const navItems = document.querySelectorAll('.nav-item[data-view]');
 
-  // Plan de la licencia (lo decide la pantalla de licencia con 'rc-plan'):
-  // "redactor" deja solo el redactor y Configuración; "completo", todo.
+  // Permisos de la licencia (los decide la pantalla de licencia con
+  // 'rc-plan', a partir del token firmado): las secciones que se ven
+  // (modulos; null = todas) y el rol para administrar claves ("vendedor" o
+  // "admin"). Con solo el redactor y Configuración funciona como el plan
+  // "redactor": sin búsqueda ni los ajustes de gestión.
   const VISTAS_PLAN_REDACTOR = ['redactor', 'configuracion'];
-  let planLicencia = window.rcPlan || 'completo';
-  function soloRedactor(){ return planLicencia === 'redactor'; }
-  function aplicarPlan(plan){
-    planLicencia = plan === 'redactor' ? 'redactor' : 'completo';
-    document.body.dataset.plan = planLicencia;
-    if (soloRedactor()) {
+  function normalizarPermisos(d){
+    const o = typeof d === 'string' ? { plan: d } : (d || {});
+    let modulos = Array.isArray(o.modulos) ? o.modulos.filter(v => VIEW_TITLES[v]) : null;
+    if (!modulos && o.plan === 'redactor') modulos = VISTAS_PLAN_REDACTOR.slice();
+    return { modulos: modulos && modulos.length ? modulos : null, rol: o.rol === 'vendedor' || o.rol === 'admin' ? o.rol : '' };
+  }
+  let permisos = normalizarPermisos(window.rcPermisos || window.rcPlan);
+  function vistaPermitida(v){ return !permisos.modulos || permisos.modulos.includes(v); }
+  window.rcVistaPermitida = vistaPermitida;
+  function soloRedactor(){ return !!permisos.modulos && permisos.modulos.every(v => VISTAS_PLAN_REDACTOR.includes(v)); }
+  // A dónde ir cuando la vista pedida no está permitida.
+  function primeraVista(){
+    if (!permisos.modulos) return 'resumen';
+    if (soloRedactor()) return permisos.modulos.includes('redactor') ? 'redactor' : 'configuracion';
+    return Object.keys(VIEW_TITLES).find(v => v !== 'configuracion' && vistaPermitida(v)) || 'configuracion';
+  }
+  function aplicarPlan(d){
+    permisos = normalizarPermisos(d);
+    document.body.dataset.plan = soloRedactor() ? 'redactor' : 'completo';
+    document.body.dataset.rol = permisos.rol;
+    navItems.forEach(b => { b.hidden = !vistaPermitida(b.dataset.view); });
+    // Los títulos del menú (Gestión, Finanzas...) sin ninguna sección visible, fuera.
+    document.querySelectorAll('.side-nav .nav-label').forEach(l => {
+      let visible = false;
+      for (let n = l.nextElementSibling; n && !n.classList.contains('nav-label'); n = n.nextElementSibling) {
+        if (n.matches('.nav-item[data-view]') && !n.hidden) visible = true;
+      }
+      l.hidden = !visible;
+    });
+    if (permisos.modulos) {
       document.querySelectorAll('.overlay.show').forEach(o => o.classList.remove('show'));
-      if (!VISTAS_PLAN_REDACTOR.includes(activeView)) showView('redactor');
+      if (!vistaPermitida(activeView)) showView(primeraVista());
     }
+    usuariosCfg = { datos:null, cargando:false, error:'' };
+    renderUsuariosCfg();
   }
   document.addEventListener('rc-plan', (e) => aplicarPlan(e.detail));
 
   function showView(name){
     if (!VIEW_TITLES[name]) name = 'resumen';
-    if (soloRedactor() && !VISTAS_PLAN_REDACTOR.includes(name)) name = 'redactor';
+    if (!vistaPermitida(name)) name = primeraVista();
     activeView = name;
     document.body.dataset.activeView = name;
     document.querySelectorAll('.view').forEach(v => { v.hidden = v.dataset.view !== name; });
@@ -496,8 +815,9 @@
     else if (activeView === 'propietarios') renderPropietarios();
     else if (activeView === 'liquidaciones') renderLiquidaciones();
     else if (activeView === 'reportes') renderReportes();
-    else if (activeView === 'configuracion') renderConfiguracion();
+    else if (activeView === 'configuracion') { renderConfiguracion(); renderUsuariosCfg(true); }
     else if (activeView === 'casos') renderCasos();
+    else if (activeView === 'clientes') renderClientes();
     else if (activeView === 'mantenimiento') renderMantenimiento();
     else if (activeView === 'agenda') renderAgenda();
     if (tenantDetailId) renderTenantDetail();
@@ -529,6 +849,7 @@
     else if (kind === 'gasto') openGastoForm(null, { edificioId: gastosEdificio.value || '' });
     else if (kind === 'propietario') openPropietarioForm();
     else if (kind === 'caso') openCasoForm();
+    else if (kind === 'cliente') openClienteForm();
     else if (kind === 'reparacion') openReparacionForm(null, { edificioId: mntEdificio.value || '' });
     else if (kind === 'evento') openEventoForm();
   }));
@@ -681,13 +1002,30 @@
     return parts.length > 1 ? parts[0] + ' ' + parts[1].charAt(0) + '.' : parts[0];
   }
 
+  // Cómo va el pago de un contrato: atrasado (deuda vencida), pendiente
+  // (la cuota del mes todavía no vence) o al día.
+  function estadoPago(c){
+    const d = deudaDe(c);
+    if (d.monto > 0) return { key:'atrasado', corto:'Debe ' + compactNumber(d.monto),
+      largo:'Debe ' + fmtMoney(d.monto, c.moneda) + ' (' + plural(d.meses, 'cuota atrasada', 'cuotas atrasadas') + ')', deuda:d };
+    const mes = monthOf(todayStr());
+    const q = contractCoversPeriod(c, mes) ? cuota(c, mes) : null;
+    if (q && q.saldo > 0) return { key:'pendiente', corto:'Paga el ' + Number(q.vence.slice(8)),
+      largo:'Cuota de ' + MESES[Number(mes.slice(5)) - 1] + ' pendiente (' + fmtMoney(q.saldo, c.moneda) + ', vence el ' + fmtDate(q.vence) + ')' };
+    return { key:'al-dia', corto:'Al día', largo:'Al día' };
+  }
+
   function tileHtml(u){
     const st = tileStatus(u);
     const t = st.c ? byId(db.inquilinos, st.c.inquilinoId) : null;
-    const title = u.identificador + ' — ' + st.label + (t ? ': ' + t.nombre + ', hasta el ' + fmtDate(st.c.fechaFin) : '. Clic para alquilar');
-    return '<div class="unit-tile tile-' + st.key + '" role="button" tabindex="0" data-act="tile" data-id="' + esc(u.id) + '" title="' + esc(title) + '">' +
+    const pago = st.c ? estadoPago(st.c) : null;
+    const vence = st.key === 'por-vencer' || st.key === 'vencido';
+    const title = u.identificador + ' — ' + (t ? t.nombre + '\n' + pago.largo + '\nContrato ' + (st.key === 'vencido' ? 'vencido el ' : 'hasta el ') + fmtDate(st.c.fechaFin) : 'Disponible. Clic para alquilar');
+    return '<div class="unit-tile tile-' + (st.c ? 'ocupado pago-' + pago.key : 'disponible') + (vence ? ' tile-vence' : '') + '" role="button" tabindex="0" data-act="tile" data-id="' + esc(u.id) + '" title="' + esc(title) + '">' +
       '<span class="tile-id">' + esc(u.identificador) + '</span>' +
-      '<span class="tile-sub">' + esc(t ? shortName(t.nombre) : st.label) + '</span>' +
+      '<span class="tile-sub">' + esc(t ? shortName(t.nombre) : 'Disponible') + '</span>' +
+      (pago ? '<span class="tile-pago">' + esc(pago.corto) + '</span>' : '') +
+      (vence ? '<span class="tile-flag">' + esc(st.key === 'vencido' ? 'Vencido' : 'Vence ' + fmtDate(st.c.fechaFin).slice(0, 5)) + '</span>' : '') +
       '<button type="button" class="tile-edit" data-act="editar-unidad" data-id="' + esc(u.id) + '" title="Editar apartamento" aria-label="Editar apartamento">✎</button>' +
     '</div>';
   }
@@ -733,9 +1071,19 @@
       const pct = unidades.length ? Math.round(occ / unidades.length * 100) : 0;
       const dueno = byId(db.propietarios, b.propietarioId);
       const sub = [b.direccion, dueno ? 'Propietario: ' + dueno.nombre : 'Sin propietario asignado', 'Comisión: ' + comisionLabel(b)].filter(Boolean).join(' · ');
+      // Cobros del mes y deuda vencida de los contratos activos del edificio.
+      const mes = monthOf(todayStr());
+      const activos = unidades.map(u => activeContractOfUnit(u.id)).filter(Boolean);
+      const cuotasMes = activos.filter(c => contractCoversPeriod(c, mes)).map(c => cuota(c, mes));
+      const esperado = sumByMoneda(cuotasMes, q => q.total, q => q.c.moneda);
+      const cobrado = sumByMoneda(cuotasMes, q => Math.min(q.pagado, q.total), q => q.c.moneda);
+      const deuda = sumByMoneda(activos, c => deudaDe(c).monto, c => c.moneda);
+      const cobroTxt = Object.keys(esperado).map(m => 'Cobrado en ' + MESES[Number(mes.slice(5)) - 1] + ': ' + fmtMoney(cobrado[m] || 0, m) + ' de ' + fmtMoney(esperado[m], m))
+        .concat(Object.keys(deuda).map(m => 'Deuda vencida: ' + fmtMoney(deuda[m], m)));
       return '<article class="bld-card">' +
         '<div class="bld-head">' +
-          '<div class="bld-title"><h3>' + esc(b.nombre) + '</h3>' + (sub ? '<span class="cell-sub">' + esc(sub) + '</span>' : '') + '</div>' +
+          '<div class="bld-title"><h3>' + esc(b.nombre) + '</h3>' + (sub ? '<span class="cell-sub">' + esc(sub) + '</span>' : '') +
+            (cobroTxt.length ? '<span class="cell-sub bld-cobro">' + cobroTxt.map(x => '<span' + (/^Deuda/.test(x) ? ' class="negative"' : '') + '>' + esc(x) + '</span>').join('') + '</span>' : '') + '</div>' +
           '<div class="bld-occ"><div class="occ-top"><span>' + plural(unidades.length, 'apartamento', 'apartamentos') + '</span><span>' + occ + ' ocupados · ' + pct + '%</span></div>' +
             '<div class="occ-bar"><span style="width:' + pct + '%"></span></div></div>' +
           '<div class="row-actions">' +
@@ -784,6 +1132,9 @@
       { name:'cantidad', label:'Cantidad de apartamentos', type:'number', required:true, min:0, max:MAX_UNIDADES, step:'1',
         help: current ? 'Al reducir solo se quitan apartamentos libres.' : '' },
       { name:'pisos', label:'Pisos', type:'number', min:1, max:200, step:'1' },
+      { name:'sector', label:'Sector' },
+      { name:'municipio', label:'Municipio' },
+      { name:'provincia', label:'Provincia' },
       { name:'propietarioId', label:'Propietario', type:'select', options: propietarioOptions('— Sin asignar —') },
       { name:'propietarioNuevo', label:'…o registra uno nuevo', placeholder:'Nombre del propietario nuevo' },
       { name:'_comision', type:'heading', label:'Comisión del abogado' },
@@ -1020,8 +1371,10 @@
   }
 
   const ESTADOS_CIVILES = ['Soltero/a', 'Casado/a', 'Unión libre', 'Divorciado/a', 'Viudo/a'];
+  const SEXOS = [{ value:'', label:'—' }, { value:'M', label:'Masculino' }, { value:'F', label:'Femenino' }];
   const INQUILINO_FIELDS = [
     { name:'nombre', label:'Nombre completo', required:true, full:true },
+    { name:'sexo', label:'Sexo', type:'select', options: SEXOS },
     { name:'documento', label:'Cédula / pasaporte', documento:'cedula', placeholder:'000-0000000-0' },
     { name:'nacionalidad', label:'Nacionalidad' },
     { name:'estadoCivil', label:'Estado civil', type:'select', options:[{ value:'', label:'—' }].concat(ESTADOS_CIVILES.map(e => ({ value:e, label:e }))) },
@@ -1038,7 +1391,7 @@
       title: current ? 'Editar inquilino' : 'Nuevo inquilino',
       fields: INQUILINO_FIELDS.map(f => f.name !== 'documento' ? f : Object.assign({}, f, {
         autocompletar: { tipo:'inquilino', excluir: current && current.id,
-          campos: { nombre:'nombre', telefono:'telefono', email:'email', direccion:'direccion', nacionalidad:'nacionalidad', estadoCivil:'estadoCivil', ocupacion:'ocupacion' } }
+          campos: { nombre:'nombre', telefono:'telefono', email:'email', direccion:'direccion', nacionalidad:'nacionalidad', estadoCivil:'estadoCivil', ocupacion:'ocupacion', sexo:'sexo' } }
       })),
       values: current || {},
       async onSave(values){
@@ -1111,6 +1464,7 @@
       deudaHtml + casosDeInquilinoHtml(contratos) +
       '<dl class="detail-grid">' + info.map(([label, value, full]) =>
         '<div' + (full ? ' class="full"' : '') + '><dt>' + esc(label) + '</dt><dd>' + (value ? esc(value).replace(/\n/g, '<br>') : '—') + '</dd></div>').join('') + '</dl>' +
+      historialPagoHtml(contratos) +
       '<h4 class="detail-section-title">Contratos</h4>' +
       (contratos.length
         ? '<div class="detail-table">' + contractsTable(contratos, false) + '</div>'
@@ -1121,6 +1475,55 @@
         : '') +
       expedienteHtml(t);
     loadExpedienteFiles(t);
+  }
+
+  // Cómo ha pagado: cada cuota ya vencida de sus contratos, a tiempo (dentro
+  // de los días de gracia), tarde o todavía sin pagar.
+  function historialPago(contratos){
+    const hoy = todayStr();
+    const cuotas = [];
+    contratos.forEach(c => periodsUntil(c, monthOf(hoy)).forEach(p => {
+      const vence = dueDateOf(c, p);
+      const alquiler = montoEn(c, p);
+      const monto = round2(alquiler + itbisDe(c, alquiler));
+      if (vence >= hoy || !(monto > 0)) return;
+      let acumulado = 0, completo = null;
+      db.pagos.filter(pg => pg.contratoId === c.id && pg.periodo === p).sort((a, b) => (a.fecha || '').localeCompare(b.fecha || ''))
+        .some(pg => { acumulado += Number(pg.monto) || 0; if (acumulado >= monto - 0.005) { completo = pg.fecha || vence; return true; } return false; });
+      const dias = Math.max(0, daysBetween(vence, completo || hoy));
+      const key = !completo ? 'impago' : completo <= limiteMora(c, vence) ? 'a-tiempo' : 'tarde';
+      cuotas.push({ p, vence, completo, dias, key });
+    }));
+    cuotas.sort((a, b) => a.vence.localeCompare(b.vence));
+    const aTiempo = cuotas.filter(q => q.key === 'a-tiempo').length;
+    const conAtraso = cuotas.filter(q => q.key !== 'a-tiempo');
+    let racha = 0;
+    for (let i = cuotas.length - 1; i >= 0 && cuotas[i].key === 'a-tiempo'; i--) racha++;
+    const pct = cuotas.length ? Math.round(aTiempo / cuotas.length * 100) : 0;
+    const impagas = cuotas.filter(q => q.key === 'impago').length;
+    const nota = cuotas.length < 3 ? null
+      : pct >= 90 && !impagas ? { key:'pagado', label:'Excelente pagador' }
+      : pct >= 75 && impagas <= 1 ? { key:'vigente', label:'Buen pagador' }
+      : pct >= 50 ? { key:'por-vencer', label:'Pagador irregular' }
+      : { key:'atrasado', label:'Mal pagador' };
+    return { cuotas, aTiempo, pct, racha, nota,
+      promedio: conAtraso.length ? Math.round(conAtraso.reduce((s, q) => s + q.dias, 0) / conAtraso.length) : 0,
+      peor: conAtraso.reduce((m, q) => Math.max(m, q.dias), 0) };
+  }
+
+  function historialPagoHtml(contratos){
+    const h = historialPago(contratos);
+    if (!h.cuotas.length) return '';
+    const txt = (q) => fmtPeriodo(q.p).replace(/^./, ch => ch.toUpperCase()) + ': ' +
+      (q.key === 'a-tiempo' ? 'pagado a tiempo' : q.key === 'tarde' ? 'pagado ' + plural(q.dias, 'día', 'días') + ' tarde' : 'sin pagar (' + plural(q.dias, 'día', 'días') + ' de atraso)');
+    return '<h4 class="detail-section-title">Historial de pago</h4><div class="hist-pago">' +
+      '<div class="hist-datos">' + (h.nota ? badge(h.nota.key, h.nota.label) : '') +
+        '<span>A tiempo: <b>' + h.aTiempo + ' de ' + h.cuotas.length + '</b> (' + h.pct + '%)</span>' +
+        (h.promedio ? '<span>Atraso promedio: <b>' + plural(h.promedio, 'día', 'días') + '</b></span><span>Peor atraso: <b>' + plural(h.peor, 'día', 'días') + '</b></span>' : '') +
+        '<span>Meses seguidos a tiempo: <b>' + h.racha + '</b></span></div>' +
+      '<div class="hist-meses">' + h.cuotas.slice(-36).map(q => '<span class="hist-mes ' + q.key + '" title="' + esc(txt(q)) + '"></span>').join('') + '</div>' +
+      '<div class="hist-leyenda"><span class="a-tiempo">A tiempo</span><span class="tarde">Tarde</span><span class="impago">Sin pagar</span></div>' +
+    '</div>';
   }
 
   function casosDeInquilinoHtml(contratos){
@@ -1264,7 +1667,8 @@
               isActive(c) && { act:'aumento', id:c.id, label:'Aplicar aumento…' },
               { act:'acta', id:c.id + '|entrega', label: actaDe(c.id, 'entrega') ? 'Ver acta de entrega' : 'Acta de entrega…' },
               (actaDe(c.id, 'entrega') || !isActive(c) || actaDe(c.id, 'devolucion')) && { act:'acta', id:c.id + '|devolucion', label: actaDe(c.id, 'devolucion') ? 'Ver acta de devolución' : 'Acta de devolución…' },
-              caso ? { act:'ver-caso', id:caso.id, label:'Ver caso de cobro' } : (debe && { act:'abrir-caso', id:c.id, label:'Abrir caso de cobro…' }),
+              caso && { act:'ver-caso', id:caso.id, label:'Ver caso: ' + tipoCasoLabel(caso.tipo) },
+              { act:'abrir-caso', id:c.id, label:'Abrir caso…' },
               isActive(c) && { act:'finalizar', id:c.id, label:'Finalizar contrato' },
               { act:'borrar-contrato', id:c.id, label:'Eliminar', danger:true }
             ]) +
@@ -1330,6 +1734,9 @@
           campos: { nombre:'fiadorNombre', telefono:'fiadorTelefono', direccion:'fiadorDireccion' } } },
       { name:'fiadorTelefono', label:'Teléfono del fiador', type:'tel' },
       { name:'fiadorDireccion', label:'Domicilio del fiador' },
+      { name:'fiadorSexo', label:'Sexo del fiador', type:'select', options: SEXOS },
+      { name:'fiadorNacionalidad', label:'Nacionalidad del fiador' },
+      { name:'fiadorEstadoCivil', label:'Estado civil del fiador', type:'select', options:[{ value:'', label:'—' }].concat(ESTADOS_CIVILES.map(e => ({ value:e, label:e }))) },
       { name:'notas', label:'Notas', type:'textarea', full:true, placeholder:'Condiciones especiales, mascotas...' }
     ];
   }
@@ -1672,18 +2079,54 @@
     return digits;
   }
 
-  function textoRecordatorio(c){
+  // ---------- Mensajes con plantilla (recordatorios y envío rápido) ----------
+  // Una plantilla por destinatario ("atrasados" o "activos"), editable en el
+  // envío rápido y guardada en db.ajustes. Las variables {así} se rellenan
+  // con los datos de cada contrato; las que no aplican quedan vacías.
+  const PLANTILLAS_MENSAJE = {
+    atrasados: 'Estimado/a {nombre}:\n\nLe recordamos que tiene un saldo pendiente de {saldo} por el alquiler de {apartamento}, correspondiente a {periodos}.{recargos}\n\n' +
+      'Le agradecemos regularizar su pago a la mayor brevedad. Si ya realizó el pago, por favor envíenos el comprobante.\n{datos_pago}\nAtentamente,\n{firma}\n{telefono}',
+    activos: 'Estimado/a {nombre}:\n\n(Escriba aquí su aviso.)\n\nAtentamente,\n{firma}\n{telefono}'
+  };
+  const VARIABLES_MENSAJE = [
+    ['nombre', 'Nombre del inquilino'], ['primer_nombre', 'Primer nombre'], ['apartamento', 'Edificio y apartamento'], ['edificio', 'Edificio'],
+    ['alquiler', 'Alquiler mensual'], ['dia_pago', 'Día de pago'], ['saldo', 'Deuda total'], ['meses', 'Meses adeudados'],
+    ['periodos', 'Meses que debe'], ['recargos', 'Frase de recargos (si hay)'], ['datos_pago', 'Datos para el pago'],
+    ['despacho', 'Despacho'], ['firma', 'Firma'], ['telefono', 'Teléfono del despacho']
+  ];
+  function plantillaMensaje(destino){
+    const propia = db.ajustes && db.ajustes['plantillaMensaje_' + destino];
+    return propia && String(propia).trim() ? propia : PLANTILLAS_MENSAJE[destino];
+  }
+  function rellenarMensaje(plantilla, c){
     const t = inquilinosDe(c)[0] || {};
     const d = deudaDe(c);
     const u = byId(db.unidades, c.unidadId);
-    const meses = d.cuotas.map(q => fmtPeriodo(q.p));
-    return 'Estimado/a ' + (t.nombre || '') + ':\n\n' +
-      'Le recordamos que tiene un saldo pendiente de ' + fmtMoney(d.monto, c.moneda) + ' por el alquiler de ' + unidadLabel(u) +
-      (meses.length ? ', correspondiente a ' + (meses.length > 1 ? meses.slice(0, -1).join(', ') + ' y ' + meses[meses.length - 1] : meses[0]) : '') + '.' +
-      (d.recargos ? ' Este monto incluye ' + fmtMoney(d.recargos, c.moneda) + ' de recargos por mora.' : '') + '\n\n' +
-      'Le agradecemos regularizar su pago a la mayor brevedad. Si ya realizó el pago, por favor envíenos el comprobante.\n\n' +
-      'Atentamente,\n' + ajuste('firma') + (ajuste('despachoTelefono') ? '\nTel. ' + ajuste('despachoTelefono') : '');
+    const b = edificioDe(u);
+    const v = {
+      nombre: t.nombre || '', primer_nombre: String(t.nombre || '').split(' ')[0], apartamento: unidadLabel(u), edificio: b ? b.nombre : '',
+      alquiler: fmtMoney(c.monto, c.moneda), dia_pago: c.diaPago ? String(c.diaPago) : '',
+      saldo: fmtMoney(d.monto, c.moneda), meses: plural(d.meses, 'mes', 'meses'), periodos: periodosEnTexto(d.cuotas),
+      recargos: d.recargos ? ' Este monto incluye ' + fmtMoney(d.recargos, c.moneda) + ' de recargos por mora.' : '',
+      datos_pago: ajuste('datosPago') ? '\nDatos para el pago:\n' + ajuste('datosPago') + '\n' : '',
+      despacho: ajuste('despacho') || '', firma: ajuste('firma') || '', telefono: ajuste('despachoTelefono') ? 'Tel. ' + ajuste('despachoTelefono') : ''
+    };
+    return String(plantilla || '').replace(/\{([a-z_]+)\}/g, (m, k) => (k in v ? v[k] : m))
+      .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   }
+  function textoRecordatorio(c){ return rellenarMensaje(plantillaMensaje('atrasados'), c); }
+
+  // Cómo se abre WhatsApp (Configuración → Despacho): "app" abre WhatsApp
+  // Desktop o la app del celular directo, sin páginas intermedias; "web",
+  // WhatsApp Web; "wame" (por defecto), wa.me en el navegador.
+  function enlaceWhatsApp(tel, texto){
+    const n = whatsappNumber(tel), t = encodeURIComponent(texto || '');
+    const modo = ajuste('whatsappModo');
+    if (modo === 'app') return 'whatsapp://send?phone=' + n + '&text=' + t;
+    if (modo === 'web') return 'https://web.whatsapp.com/send?phone=' + n + '&text=' + t;
+    return 'https://wa.me/' + n + '?text=' + t;
+  }
+  function abrirEnWhatsApp(tel, texto){ window.open(enlaceWhatsApp(tel, texto), '_blank'); }
 
   // Asunto y nota de seguimiento del mensaje abierto (recordatorio, aviso...).
   let reminderAsunto = 'Recordatorio de pago de alquiler';
@@ -1740,7 +2183,7 @@
   $('reminderWhatsApp').addEventListener('click', () => {
     if (!reminderContract) return;
     const t = inquilinosDe(reminderContract)[0] || {};
-    window.open('https://wa.me/' + whatsappNumber(t.telefono) + '?text=' + encodeURIComponent(reminderText.value), '_blank');
+    abrirEnWhatsApp(t.telefono, reminderText.value);
     registrarSeguimiento(t.id, reminderNota + ' enviado por WhatsApp.');
   });
   $('reminderEmail').addEventListener('click', () => {
@@ -1751,7 +2194,10 @@
   });
 
   // ---------- Documento del contrato (redactor) ----------
+  // El documento abierto puede estar vinculado a un contrato de alquiler
+  // (linkedContractId) o al contrato de servicios de un caso (linkedCasoId).
   let linkedContractId = null;
+  let linkedCasoId = null;
   const linkBar = $('contractLinkBar');
   const linkText = $('contractLinkText');
 
@@ -1763,11 +2209,23 @@
   function updateLinkBar(){
     const c = linkedContractId ? byId(db.contratos, linkedContractId) : null;
     if (!c) linkedContractId = null;
-    linkBar.hidden = !c;
+    const k = linkedCasoId ? byId(db.casos, linkedCasoId) : null;
+    if (!k) linkedCasoId = null;
+    linkBar.hidden = !c && !k;
     if (c) linkText.innerHTML = 'Documento del contrato: <strong>' + esc(contractTitle(c)) + '</strong>' + (c.documentoActualizado ? ' · guardado el ' + esc(new Date(c.documentoActualizado).toLocaleString()) : ' · aún no guardado en el contrato');
+    else if (k) linkText.innerHTML = 'Contrato de servicios: <strong>' + esc(casoTitulo(k)) + '</strong> · ' + esc(tipoCasoLabel(k.tipo)) + (k.documentoActualizado ? ' · guardado el ' + esc(new Date(k.documentoActualizado).toLocaleString()) : ' · aún no guardado en el caso');
+  }
+
+  function linkCaso(k){
+    linkedContractId = null;
+    linkedCasoId = k.id;
+    const cl = clienteServicios(k);
+    ed.setBaseName(('contrato_servicios_' + (cl ? cl.nombre : 'cliente') + '_' + (k.abiertoEl || todayStr())).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9_\-]+/g, '_'));
+    updateLinkBar();
   }
 
   function linkContract(c){
+    linkedCasoId = null;
     linkedContractId = c.id;
     const t = byId(db.inquilinos, c.inquilinoId);
     const u = byId(db.unidades, c.unidadId);
@@ -1777,7 +2235,7 @@
   }
 
   async function confirmReplaceEditor(c){
-    if (!ed.hasContent() || linkedContractId === c.id) return true;
+    if (!ed.hasContent() || (c && linkedContractId === c.id)) return true;
     return ui.showConfirmDialog('Esto reemplazará el documento que tienes abierto en el redactor. Si tiene cambios que quieras conservar, guárdalo antes. ¿Continuar?', 'Abrir documento del contrato');
   }
 
@@ -1871,12 +2329,24 @@
   const pickerList = $('templatePickerList');
   let pickerContract = null;
   let pickerCaso = null;   // si se redacta un acto de un caso
+  let pickerServicios = false; // ...o su contrato de servicios
 
-  async function openTemplatePicker(c, caso){
+  async function openTemplatePicker(c, caso, servicios){
     pickerContract = c;
     pickerCaso = caso || null;
-    const templates = await ed.listTemplates();
+    pickerServicios = !!servicios;
+    let templates = await ed.listTemplates();
     let html = '';
+    const recomendados = caso && !servicios ? (procesoDe(caso.tipo).guia || {}).modelos || [] : [];
+    if (recomendados.length) {
+      const nombres = new Set(recomendados.map(normalize));
+      const suyos = templates.filter(tpl => nombres.has(normalize(tpl.name)));
+      templates = templates.filter(tpl => !nombres.has(normalize(tpl.name)));
+      html += '<div class="pick-group-label">Para este proceso</div>' + suyos.map(tpl =>
+        '<button type="button" class="pick-item" data-pick="tpl" data-id="' + esc(tpl.id) + '">' + esc(tpl.name) + '<span class="pick-sub">Recomendado</span></button>').join('') +
+        (suyos.length < recomendados.length && window.rcDocumentos ? '<button type="button" class="pick-item" data-pick="paquete-viajes">Agregar los modelos de viajes a la carpeta<span class="pick-sub">' +
+          esc(recomendados.filter(m => !suyos.some(tpl => normalize(tpl.name) === normalize(m))).map(m => m.replace(/^[^-]+ - /, '')).join(', ')) + '</span></button>' : '');
+    }
     if (templates.length) {
       html += '<div class="pick-group-label">Modelos de la carpeta</div>' + templates.map(tpl =>
         '<button type="button" class="pick-item" data-pick="tpl" data-id="' + esc(tpl.id) + '">' + esc(tpl.name) + '<span class="pick-sub">Modificado el ' + esc(new Date(tpl.mtime).toLocaleDateString()) + '</span></button>').join('');
@@ -1889,19 +2359,27 @@
     if (ed.hasContent()) html += '<button type="button" class="pick-item" data-pick="current">Usar el documento abierto en el redactor<span class="pick-sub">Se rellenan sus campos con los datos de este contrato.</span></button>';
     html += '<button type="button" class="pick-item" data-pick="blank">Documento en blanco<span class="pick-sub">Escribe o pega el texto desde cero.</span></button>';
     pickerList.innerHTML = html;
-    $('templatePickerSub').textContent = (caso ? 'Acto del caso de ' : 'Contrato de ') + contractTitle(c) + '. Los campos con nombres reconocidos se rellenan solos' +
+    $('templatePickerSub').textContent = (servicios ? 'Contrato de servicios de ' : caso ? 'Acto del caso de ' : 'Contrato de ') + (servicios || !c ? casoTitulo(caso) : contractTitle(c)) + '. Los campos con nombres reconocidos se rellenan solos' +
       (caso ? ', también la deuda, el tribunal y el expediente.' : '.');
     pickerOverlay.classList.add('show');
   }
 
   pickerList.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-pick]');
-    if (!btn || !pickerContract) return;
+    if (!btn || !(pickerContract || pickerCaso)) return;
+    if (btn.dataset.pick === 'paquete-viajes') {
+      const [c0, k0] = [pickerContract, pickerCaso];
+      pickerOverlay.classList.remove('show');
+      await window.rcDocumentos.instalarPaquete('viajes');
+      return openTemplatePicker(c0, k0);
+    }
     const c = pickerContract;
     const caso = pickerCaso;
+    const servicios = pickerServicios;
     pickerOverlay.classList.remove('show');
     pickerContract = null;
     pickerCaso = null;
+    pickerServicios = false;
     const kind = btn.dataset.pick;
     if (kind === 'tpl') {
       if (!(await confirmReplaceEditor(c))) return;
@@ -1915,34 +2393,42 @@
       if (!(await confirmReplaceEditor(c))) return;
       ed.loadHtml('<p><br></p>');
     }
-    if (caso) {
+    if (servicios) {
+      linkCaso(caso);
+      anotarCaso(caso, 'Contrato de servicios redactado' + (kind === 'tpl' ? ' con el modelo "' + btn.firstChild.textContent.trim() + '"' : '') + '.');
+      persist();
+      closeCaso();
+    } else if (caso) {
       // Un acto no es el documento del contrato: se guarda como .doc aparte.
       linkedContractId = null;
+      linkedCasoId = null;
       updateLinkBar();
-      const t = byId(db.inquilinos, c.inquilinoId);
-      ed.setBaseName(('acto_' + (t ? t.nombre : 'caso') + '_' + todayStr()).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9_\-]+/g, '_'));
+      const t = c ? byId(db.inquilinos, c.inquilinoId) : clienteDe(caso.clienteId);
+      ed.setBaseName(((procesoDe(caso.tipo).guia ? 'documento_' : 'acto_') + (t ? t.nombre : 'caso') + '_' + todayStr()).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9_\-]+/g, '_'));
       anotarCaso(caso, 'Acto redactado' + (kind === 'tpl' ? ' con el modelo "' + btn.firstChild.textContent.trim() + '"' : '') + '.');
       persist();
       closeCaso();
     } else {
       linkContract(c);
     }
-    const filled = fillEditorFromContract(c, caso);
+    const filled = c ? fillEditorFromContract(c, caso) : fillEditorFromCaso(caso);
     ed.setStatus(filled ? 'Se rellenaron ' + plural(filled, 'campo', 'campos') + ' con los datos del ' + (caso ? 'caso' : 'contrato') + '.' : 'Documento listo. Inserta campos con los nombres de la lista para rellenarlos con los datos del contrato.');
     showView('redactor');
   });
-  $('templatePickerCancel').addEventListener('click', () => { pickerOverlay.classList.remove('show'); pickerContract = null; pickerCaso = null; });
+  $('templatePickerCancel').addEventListener('click', () => { pickerOverlay.classList.remove('show'); pickerContract = null; pickerCaso = null; pickerServicios = false; });
 
   $('btnLinkFill').addEventListener('click', async () => {
-    const c = byId(db.contratos, linkedContractId);
-    if (!c) return;
-    const filled = fillEditorFromContract(c);
+    const k = linkedCasoId && byId(db.casos, linkedCasoId);
+    const c = k ? (k.contratoId && byId(db.contratos, k.contratoId)) : byId(db.contratos, linkedContractId);
+    if (!c && !k) return;
+    const filled = c ? fillEditorFromContract(c, k || undefined) : fillEditorFromCaso(k);
     await ui.showNotice(filled
       ? 'Se rellenaron ' + plural(filled, 'campo', 'campos') + ' con los datos actuales del contrato.'
       : 'No hay campos con nombres reconocidos. Inserta un campo y elige su nombre de la lista (p. ej. "Nombre del inquilino").', 'Rellenar datos');
   });
 
   $('btnLinkSave').addEventListener('click', async () => {
+    if (linkedCasoId) return guardarDocumentoServicios(byId(db.casos, linkedCasoId));
     const c = byId(db.contratos, linkedContractId);
     if (!c) return;
     if (!ed.hasContent()) { await ui.showNotice('El documento está vacío.'); return; }
@@ -1958,6 +2444,7 @@
 
   $('btnLinkClose').addEventListener('click', () => {
     linkedContractId = null;
+    linkedCasoId = null;
     updateLinkBar();
     ed.setStatus('El documento ya no está asociado a ningún contrato.');
   });
@@ -2894,10 +3381,18 @@
 
   const PROPIETARIO_FIELDS = [
     { name:'nombre', label:'Nombre completo o empresa', required:true, full:true },
+    { name:'sexo', label:'Persona', type:'select', options:[{ value:'', label:'—' }, { value:'M', label:'Hombre' }, { value:'F', label:'Mujer' }, { value:'E', label:'Empresa' }] },
     { name:'documento', label:'Cédula / RNC', documento:'cedula-rnc', placeholder:'Cédula o RNC' },
+    { name:'nacionalidad', label:'Nacionalidad' },
+    { name:'estadoCivil', label:'Estado civil', type:'select', options:[{ value:'', label:'—' }].concat(ESTADOS_CIVILES.map(e => ({ value:e, label:e }))) },
+    { name:'ocupacion', label:'Ocupación / profesión' },
     { name:'telefono', label:'Teléfono', type:'tel' },
     { name:'email', label:'Correo electrónico', type:'email' },
     { name:'direccion', label:'Domicilio' },
+    { name:'_representante', type:'heading', label:'Si es empresa', help:'Quien firma por ella.' },
+    { name:'representante', label:'Representante legal' },
+    { name:'representanteSexo', label:'Sexo del representante', type:'select', options: SEXOS },
+    { name:'representanteDocumento', label:'Cédula del representante', documento:'cedula', placeholder:'000-0000000-0' },
     { name:'banco', label:'Banco' },
     { name:'cuenta', label:'No. de cuenta' },
     { name:'titular', label:'Titular de la cuenta', full:true, placeholder:'Si es distinto del propietario' },
@@ -2910,7 +3405,7 @@
       title: current ? 'Editar propietario' : 'Nuevo propietario',
       fields: PROPIETARIO_FIELDS.map(f => f.name !== 'documento' ? f : Object.assign({}, f, {
         autocompletar: { tipo:'propietario', excluir: current && current.id,
-          campos: { nombre:'nombre', telefono:'telefono', email:'email', direccion:'direccion' } }
+          campos: { nombre:'nombre', telefono:'telefono', email:'email', direccion:'direccion', sexo:'sexo' } }
       })),
       values: current || {},
       async onSave(values){
@@ -3315,6 +3810,57 @@
     });
   }
 
+  // Lo que debería entrar en los próximos meses con los contratos activos:
+  // la cuota de cada mes (con el aumento pendiente, si toca), la comisión
+  // del abogado que generaría, los contratos que terminan y los
+  // apartamentos vacíos. filtro(c) elige moneda y edificio.
+  const MESES_PROYECCION = 3;
+  function proyeccionCobros(filtro, edificioId, moneda){
+    const mes = monthOf(todayStr());
+    const unidades = db.unidades.filter(u => !edificioId || u.edificioId === edificioId);
+    return Array.from({ length: MESES_PROYECCION }, (_, i) => {
+      const p = addMonthsP(mes, i);
+      const contratos = db.contratos.filter(c => isActive(c) && filtro(c) && contractCoversPeriod(c, p));
+      let esperado = 0, cobrado = 0, comision = 0;
+      contratos.forEach(c => {
+        const a = proximoAumento(c);
+        const alquiler = a && p >= a.periodo ? a.nuevo : montoEn(c, p);
+        const total = round2(alquiler + itbisDe(c, alquiler));
+        esperado += total;
+        cobrado += Math.min(paidFor(c.id, p), total);
+        const k = comisionDeUnidad(byId(db.unidades, c.unidadId));
+        const v = Number(k.comisionValor) || 0;
+        if (k.comisionTipo === 'porcentaje') comision += total * v / 100;
+        else if (k.comisionTipo === 'fijo' && (k.comisionMoneda || MONEDAS[0]) === moneda) comision += v;
+      });
+      const terminan = contratos.filter(c => lastPeriodOf(c) === p && !c.renovadoA);
+      const ocupadas = new Set(db.contratos.filter(c => isActive(c) && contractCoversPeriod(c, p)).map(c => c.unidadId));
+      const vacias = unidades.filter(u => !ocupadas.has(u.id));
+      return { p, contratos: contratos.length, esperado: round2(esperado), cobrado: round2(cobrado), comision: round2(comision), terminan,
+        vacias: vacias.length, rentaVacias: round2(vacias.reduce((s, u) => s + (Number(u.renta) || 0), 0)) };
+    });
+  }
+
+  function proyeccionHtml(filas, moneda){
+    if (!filas.some(f => f.contratos || f.vacias)) return emptyState('Sin contratos activos', 'No hay cuotas que proyectar en ' + moneda + '.');
+    const n = (x) => x ? esc(fmtNumber(x)) : '<span class="muted">—</span>';
+    const actual = monthOf(todayStr());
+    return '<table class="data-table"><thead><tr><th>Mes</th><th class="num">Cuotas</th><th class="num">Esperado</th><th class="num">Cobrado</th>' +
+        '<th class="num">Tu comisión</th><th>Contratos que terminan</th><th class="num">Vacíos (renta de referencia)</th></tr></thead><tbody>' +
+      filas.map(f => {
+        const pct = f.esperado ? Math.min(100, Math.round(f.cobrado / f.esperado * 100)) : 0;
+        return '<tr><td><span class="cell-main">' + esc(fmtPeriodo(f.p).replace(/^./, ch => ch.toUpperCase())) + '</span>' + (f.p === actual ? '<span class="cell-sub">Este mes</span>' : '') + '</td>' +
+          '<td class="num">' + f.contratos + '</td>' +
+          '<td class="num"><span class="cell-main">' + n(f.esperado) + '</span></td>' +
+          '<td class="num">' + (f.p === actual ? n(f.cobrado) + '<span class="proy-barra" title="' + pct + '% cobrado"><span style="width:' + pct + '%"></span></span>' : '<span class="muted">—</span>') + '</td>' +
+          '<td class="num">' + n(f.comision) + '</td>' +
+          '<td>' + (f.terminan.length ? f.terminan.map(c => '<button type="button" class="link-btn" data-act="editar-contrato" data-id="' + esc(c.id) + '">' + esc(contractTitle(c)) + '</button>').join('<br>') : '<span class="muted">—</span>') + '</td>' +
+          '<td class="num">' + (f.vacias ? f.vacias + (f.rentaVacias ? ' · ' + esc(fmtNumber(f.rentaVacias)) : '') : '<span class="muted">—</span>') + '</td></tr>';
+      }).join('') +
+      '<tr class="total-row"><td>Total ' + esc(moneda) + '</td><td></td><td class="num">' + esc(fmtNumber(round2(filas.reduce((s, f) => s + f.esperado, 0)))) + '</td><td></td>' +
+        '<td class="num">' + esc(fmtNumber(round2(filas.reduce((s, f) => s + f.comision, 0)))) + '</td><td></td><td></td></tr></tbody></table>';
+  }
+
   const repEdificio = $('repEdificio');
   const repMoneda = $('repMoneda');
   const repAnio = $('repAnio');
@@ -3366,6 +3912,8 @@
         '<tr class="total-row"><td>Total ' + esc(moneda) + '</td>' + TRAMOS.map(t => '<td class="num">' + esc(fmtNumber(suma(t.key))) + '</td>').join('') +
         '<td class="num">' + esc(fmtNumber(suma('total'))) + '</td><td></td></tr></tbody></table>'
       : emptyState('Sin morosidad', 'Ningún contrato en ' + moneda + (edf ? ' de este edificio' : '') + ' tiene cuotas vencidas sin pagar.');
+
+    $('repProyeccion').innerHTML = proyeccionHtml(proyeccionCobros(enFiltro, edf, moneda), moneda);
 
     $('repDepositos').innerHTML = depositos.length
       ? '<table class="data-table compact"><thead><tr><th>Inquilino</th><th>Recibido</th><th class="num">Monto</th></tr></thead><tbody>' +
@@ -3428,9 +3976,15 @@
         rows: db.liquidaciones.filter(l => enAnio(l.periodo)).sort((a, b) => a.periodo.localeCompare(b.periodo)).map(l =>
           [fmtPeriodo(l.periodo), l.edificioId ? (byId(db.edificios, l.edificioId) || {}).nombre : '', (byId(db.propietarios, l.propietarioId) || {}).nombre, l.moneda, l.ingresos, l.gastos, l.comision, l.itbisComision || 0, l.neto, l.montoTransferido, l.fecha, l.referencia]) },
       { name:'Casos', columns:[{ header:'Caso', width:34 }, { header:'Tipo', width:26 }, { header:'Abierto', type:'date', width:11 }, { header:'Etapa', width:18 },
-          { header:'Estado', width:10 }, { header:'Resultado', width:20 }, { header:'Tribunal', width:30 }, { header:'Expediente', width:14 }, { header:'Deuda al abrir', type:'money', width:14 }],
+          { header:'Estado', width:10 }, { header:'Resultado', width:20 }, { header:'Tribunal', width:30 }, { header:'Expediente', width:14 }, { header:'Contraparte', width:24 }, { header:'Monto reclamado', type:'money', width:14 }, { header:'Deuda al abrir', type:'money', width:14 }],
         rows: db.casos.slice().sort((a, b) => (a.abiertoEl || '').localeCompare(b.abiertoEl || '')).map(k =>
-          [casoTitulo(k), tipoCasoLabel(k.tipo), k.abiertoEl, etapaLabel(k.etapa), casoAbierto(k) ? 'Abierto' : 'Cerrado', resultadoLabel(k.resultado), k.tribunal, k.numeroExpediente, k.deudaInicial]) },
+          [casoTitulo(k), tipoCasoLabel(k.tipo), k.abiertoEl, etapaLabel(k.etapa), casoAbierto(k) ? 'Abierto' : 'Cerrado', resultadoLabel(k.resultado), k.tribunal, k.numeroExpediente, k.contraparte, k.monto, k.deudaInicial]) },
+      { name:'Honorarios', columns:[{ header:'Fecha', type:'date', width:11 }, { header:'Recibo', width:9 }, { header:'Cliente', width:26 }, { header:'Caso', width:34 },
+          { header:'Concepto', width:20 }, { header:'Moneda', width:8 }, { header:'Monto', type:'money', width:14 }, { header:'Método', width:14 }, { header:'Referencia', width:16 }],
+        rows: db.casos.flatMap(k => (k.pagosHonorarios || []).map(x => ({ k, x }))).filter(({ x }) => enAnio(x.fecha)).sort((a, b) => (a.x.fecha || '').localeCompare(b.x.fecha || ''))
+          .map(({ k, x }) => [x.fecha, String(x.numero).padStart(5, '0'), (clienteServicios(k) || {}).nombre, casoTitulo(k), x.nota, x.moneda, x.monto, x.metodo, x.referencia]) },
+      { name:'Clientes', columns:[{ header:'Nombre', width:28 }, { header:'Documento', width:15 }, { header:'Teléfono', width:14 }, { header:'Correo', width:24 }, { header:'Domicilio', width:30 }, { header:'Casos abiertos', type:'number', width:12 }],
+        rows: db.clientes.slice().sort((a, b) => a.nombre.localeCompare(b.nombre)).map(x => [x.nombre, x.documento, x.telefono, x.email, x.direccion, casosDeCliente(x.id).filter(casoAbierto).length]) },
       { name:'Agenda', columns:[{ header:'Fecha', type:'date', width:11 }, { header:'Hora', width:7 }, { header:'Tipo', width:11 }, { header:'Descripción', width:34 },
           { header:'Caso', width:34 }, { header:'Lugar', width:20 }, { header:'Hecho', width:7 }],
         rows: db.eventos.slice().sort((a, b) => (a.fecha + (a.hora || '')).localeCompare(b.fecha + (b.hora || ''))).map(ev => {
@@ -3585,7 +4139,7 @@
     const p = f.propietario;
     if (b.dataset.envio === 'pdf') { printHtml(estadoCuentaHtml(f, envioPeriodo), tituloEstadoCuenta(f, envioPeriodo), true); return; }
     const texto = resumenEstado(f, envioPeriodo);
-    if (b.dataset.envio === 'wa') window.open('https://wa.me/' + whatsappNumber(p.telefono) + '?text=' + encodeURIComponent(texto), '_blank');
+    if (b.dataset.envio === 'wa') abrirEnWhatsApp(p.telefono, texto);
     else window.open('mailto:' + encodeURIComponent(p.email) + '?subject=' + encodeURIComponent('Liquidación de ' + edificioNombre(f) + ' · ' + fmtPeriodo(envioPeriodo)) + '&body=' + encodeURIComponent(texto), '_blank');
     await marcarEnviado(f);
     renderEnvio();
@@ -3902,66 +4456,85 @@
     renderActive();
   });
 
-  // ---------- Recordatorios en lote ----------
-  // Todos los inquilinos con atraso en una lista, cada uno con su mensaje
-  // listo. "Enviar a todos" manda los correos solo (con la cuenta de
-  // Configuración → Correo para recordatorios) y luego guía los WhatsApp
-  // uno a uno: WhatsApp no permite envíos automáticos, así que cada chat se
-  // abre con el texto y basta pulsar Enter aquí para pasar al siguiente.
+  // ---------- Envío rápido (WhatsApp y correo) ----------
+  // Una lista de destinatarios (inquilinos con atraso, o todos los que tienen
+  // contrato activo; por edificio si se quiere), cada uno con su mensaje de
+  // la plantilla. "Enviar a todos" manda los correos solo (con la cuenta de
+  // Configuración → Correo para recordatorios) y luego guía los WhatsApp uno
+  // a uno: WhatsApp no permite envíos automáticos, así que cada chat se abre
+  // con el texto y aquí Enter pasa al siguiente (S lo salta, Esc detiene).
   // Todo envío se anota en el seguimiento del inquilino.
   const loteOverlay = $('loteOverlay');
-  const loteEnviados = new Map(); // contratoId -> { correo, wa, error } (en esta sesión)
-  let loteCola = null;            // WhatsApp guiado: { ids:[contratoId], i }
+  const loteEnviados = new Map(); // destino|contratoId -> { correo, wa, error } (en esta sesión)
+  let loteCola = null;            // WhatsApp guiado: { ids:[contratoId], i, resumen }
   let loteOcupado = false;
+  const loteDestino = $('loteDestino');
+  const loteEdificio = $('loteEdificio');
+  const lotePlantilla = $('lotePlantilla');
+  const DESTINOS = {
+    atrasados: { asunto: 'Recordatorio de pago de alquiler', nota: 'Recordatorio de pago', vacio: ['Nadie tiene pagos atrasados', 'No hay recordatorios que enviar.'] },
+    activos: { asunto: 'Aviso de la administración', nota: 'Aviso', vacio: ['Sin contratos activos', 'No hay inquilinos a quienes avisar.'] }
+  };
+  const destinoActual = () => (DESTINOS[loteDestino.value] ? loteDestino.value : 'atrasados');
 
-  function deudoresActuales(){
-    return db.contratos.map(c => ({ c, d: deudaDe(c), t: inquilinosDe(c)[0] }))
-      .filter(x => x.d.monto > 0 && x.t)
-      .sort((a, b) => b.d.meses - a.d.meses || b.d.monto - a.d.monto);
+  function destinatarios(){
+    const destino = destinoActual();
+    return db.contratos
+      .filter(c => destino === 'atrasados' || isActive(c))
+      .map(c => ({ c, d: deudaDe(c), t: inquilinosDe(c)[0], u: byId(db.unidades, c.unidadId) }))
+      .filter(x => x.t && (destino !== 'atrasados' || x.d.monto > 0))
+      .filter(x => !loteEdificio.value || (x.u && x.u.edificioId === loteEdificio.value))
+      .sort((a, b) => destino === 'atrasados' ? (b.d.meses - a.d.meses || b.d.monto - a.d.monto) : unidadLabel(a.u).localeCompare(unidadLabel(b.u), undefined, { numeric:true }));
   }
   function estadoLote(id){
-    if (!loteEnviados.has(id)) loteEnviados.set(id, {});
-    return loteEnviados.get(id);
+    const k = destinoActual() + '|' + id;
+    if (!loteEnviados.has(k)) loteEnviados.set(k, {});
+    return loteEnviados.get(k);
   }
   function setEstadoLote(html){ $('loteEstado').innerHTML = html; }
+  const mensajeDe = (c) => rellenarMensaje(plantillaMensaje(destinoActual()), c);
 
   function renderLote(){
-    const lista = deudoresActuales();
+    const destino = destinoActual();
+    const lista = destinatarios();
     const conWa = lista.filter(x => whatsappNumber(x.t.telefono)).length;
-    $('loteSub').textContent = plural(lista.length, 'inquilino con pagos atrasados', 'inquilinos con pagos atrasados') + ' · ' +
-      conWa + ' con WhatsApp · ' + lista.filter(x => x.t.email).length + ' con correo';
+    $('loteSub').textContent = plural(lista.length, destino === 'atrasados' ? 'inquilino con pagos atrasados' : 'inquilino con contrato activo',
+      destino === 'atrasados' ? 'inquilinos con pagos atrasados' : 'inquilinos con contrato activo') + ' · ' + conWa + ' con WhatsApp · ' + lista.filter(x => x.t.email).length + ' con correo';
     $('loteTodos').disabled = !lista.length || loteOcupado || !!loteCola;
+    [loteDestino, loteEdificio, lotePlantilla].forEach(el => { el.disabled = loteOcupado || !!loteCola; });
     const actual = loteCola ? loteCola.ids[loteCola.i] : null;
     $('loteLista').innerHTML = lista.length ? lista.map(({ c, d, t }) => {
-      const e = loteEnviados.get(c.id) || {};
+      const e = estadoLote(c.id);
       const hechos = [e.correo && 'correo', e.wa && 'WhatsApp'].filter(Boolean);
       return '<div class="lote-fila' + (hechos.length ? ' enviado' : '') + (c.id === actual ? ' actual' : '') + '">' +
-        '<div class="lote-main"><strong>' + esc(t.nombre) + '</strong><span class="ag-sub">' + esc(unidadLabel(byId(db.unidades, c.unidadId))) + ' · debe ' + esc(fmtMoney(d.monto, c.moneda)) +
-          ' (' + plural(d.meses, 'mes', 'meses') + ')' + (hechos.length ? ' · <b class="ok-text">Enviado por ' + esc(hechos.join(' y ')) + ' ✓</b>' : '') +
+        '<div class="lote-main"><strong>' + esc(t.nombre) + '</strong><span class="ag-sub">' + esc(unidadLabel(byId(db.unidades, c.unidadId))) +
+          (d.monto > 0 ? ' · debe ' + esc(fmtMoney(d.monto, c.moneda)) + ' (' + plural(d.meses, 'mes', 'meses') + ')' : ' · al día') +
+          (hechos.length ? ' · <b class="ok-text">Enviado por ' + esc(hechos.join(' y ')) + ' ✓</b>' : '') +
           (e.error ? ' · <span class="lote-error">' + esc(e.error) + '</span>' : '') + '</span></div>' +
         '<button type="button" class="btn-panel" data-lote="ver" data-id="' + esc(c.id) + '">Ver mensaje</button>' +
         '<button type="button" class="btn-panel" data-lote="correo" data-id="' + esc(c.id) + '"' + (t.email ? '' : ' disabled title="Sin correo registrado"') + '>Correo</button>' +
         '<button type="button" class="btn-brass" data-lote="wa" data-id="' + esc(c.id) + '"' + (whatsappNumber(t.telefono) ? '' : ' disabled title="Sin teléfono registrado"') + '>WhatsApp</button>' +
       '</div>';
-    }).join('') : emptyState('Nadie tiene pagos atrasados', 'No hay recordatorios que enviar.');
+    }).join('') : emptyState(...DESTINOS[destino].vacio);
     renderGuia();
   }
 
   function abrirWhatsApp(c, t){
-    window.open('https://wa.me/' + whatsappNumber(t.telefono) + '?text=' + encodeURIComponent(textoRecordatorio(c)), '_blank');
+    abrirEnWhatsApp(t.telefono, mensajeDe(c));
     estadoLote(c.id).wa = true;
-    registrarSeguimiento(t.id, 'Recordatorio de pago enviado por WhatsApp (envío en lote).');
+    registrarSeguimiento(t.id, DESTINOS[destinoActual()].nota + ' enviado por WhatsApp (envío rápido).');
   }
   function abrirCorreo(c, t){
-    window.open('mailto:' + encodeURIComponent(t.email) + '?subject=' + encodeURIComponent('Recordatorio de pago de alquiler') + '&body=' + encodeURIComponent(textoRecordatorio(c)), '_blank');
+    window.open('mailto:' + encodeURIComponent(t.email) + '?subject=' + encodeURIComponent(DESTINOS[destinoActual()].asunto) + '&body=' + encodeURIComponent(mensajeDe(c)), '_blank');
     estadoLote(c.id).correo = true;
-    registrarSeguimiento(t.id, 'Recordatorio de pago enviado por correo (envío en lote).');
+    registrarSeguimiento(t.id, DESTINOS[destinoActual()].nota + ' enviado por correo (envío rápido).');
   }
 
   // ---- Enviar a todos ----
   async function enviarATodos(){
     if (loteOcupado || loteCola) return;
-    const lista = deudoresActuales();
+    const destino = destinoActual();
+    const lista = destinatarios();
     const correoListo = !!(window.rcCorreo && (await window.rcCorreo.status()).configured);
     const porCorreo = correoListo ? lista.filter(x => x.t.email && !estadoLote(x.c.id).correo) : [];
     let correosOk = 0, correosFallidos = 0;
@@ -3970,7 +4543,7 @@
       renderLote();
       setEstadoLote('Enviando correos… 0 de ' + porCorreo.length);
       const r = await window.rcCorreo.enviarLote(porCorreo.map(({ c, t }) => ({
-        id: c.id, to: t.email, subject: 'Recordatorio de pago de alquiler', text: textoRecordatorio(c)
+        id: c.id, to: t.email, subject: DESTINOS[destino].asunto, text: mensajeDe(c)
       })), (p) => {
         const e = estadoLote(p.resultado.id);
         if (p.resultado.ok) { e.correo = true; e.error = null; } else e.error = p.resultado.error;
@@ -3979,7 +4552,7 @@
       });
       for (const res of (r.resultados || [])) {
         const x = porCorreo.find(y => y.c.id === res.id);
-        if (res.ok) { correosOk++; estadoLote(res.id).correo = true; if (x) await registrarSeguimiento(x.t.id, 'Recordatorio de pago enviado por correo automático (envío a todos).'); }
+        if (res.ok) { correosOk++; estadoLote(res.id).correo = true; if (x) await registrarSeguimiento(x.t.id, DESTINOS[destino].nota + ' enviado por correo automático (envío a todos).'); }
         else correosFallidos++;
       }
       loteOcupado = false;
@@ -4018,7 +4591,7 @@
     guia.hidden = false;
     $('loteGuiaPaso').textContent = 'WhatsApp ' + (loteCola.i + 1) + ' de ' + loteCola.ids.length;
     $('loteGuiaNombre').textContent = t ? t.nombre + ' · ' + unidadLabel(byId(db.unidades, c.unidadId)) : '—';
-    setEstadoLote((loteCola.resumen.length ? loteCola.resumen.join(' · ') + ' · ' : '') + 'Envía el mensaje en WhatsApp y vuelve aquí.');
+    setEstadoLote((loteCola.resumen.length ? loteCola.resumen.join(' · ') + ' · ' : '') + 'Envía el mensaje en WhatsApp y vuelve: Enter abre el siguiente, S lo salta.');
   }
   function avanzarGuia(abrir){
     if (!loteCola) return;
@@ -4038,18 +4611,66 @@
     renderLote();
   }
 
-  function abrirLote(){
+  // ---- Plantilla del mensaje ----
+  function renderPlantilla(){
+    lotePlantilla.value = plantillaMensaje(destinoActual());
+    $('lotePlantillaPor').hidden = !(db.ajustes && db.ajustes['plantillaMensaje_' + destinoActual()]);
+  }
+  let plantillaTimer = null;
+  lotePlantilla.addEventListener('input', () => {
+    clearTimeout(plantillaTimer);
+    plantillaTimer = setTimeout(async () => {
+      const k = 'plantillaMensaje_' + destinoActual();
+      const v = lotePlantilla.value.trim() === PLANTILLAS_MENSAJE[destinoActual()].trim() ? null : lotePlantilla.value;
+      db.ajustes = Object.assign({}, db.ajustes, { [k]: v });
+      await persist();
+      $('lotePlantillaPor').hidden = !v;
+    }, 400);
+  });
+  $('lotePlantillaPor').addEventListener('click', async () => {
+    db.ajustes = Object.assign({}, db.ajustes, { ['plantillaMensaje_' + destinoActual()]: null });
+    await persist();
+    renderPlantilla();
+  });
+  // Variables: un clic las pone donde está el cursor.
+  $('loteVariables').innerHTML = VARIABLES_MENSAJE.map(([k, label]) => '<button type="button" class="lote-var" data-var="' + k + '" title="' + esc(label) + '">{' + k + '}</button>').join('');
+  $('loteVariables').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-var]');
+    if (!b || lotePlantilla.disabled) return;
+    const ins = '{' + b.dataset.var + '}';
+    const a = lotePlantilla.selectionStart ?? lotePlantilla.value.length, z = lotePlantilla.selectionEnd ?? a;
+    lotePlantilla.value = lotePlantilla.value.slice(0, a) + ins + lotePlantilla.value.slice(z);
+    lotePlantilla.focus();
+    lotePlantilla.setSelectionRange(a + ins.length, a + ins.length);
+    lotePlantilla.dispatchEvent(new Event('input'));
+  });
+
+  function abrirLote(destino){
+    if (destino && DESTINOS[destino]) loteDestino.value = destino;
+    loteEdificio.innerHTML = '<option value="">Todos los edificios</option>' +
+      db.edificios.slice().sort((a, b) => a.nombre.localeCompare(b.nombre)).map(b => '<option value="' + esc(b.id) + '">' + esc(b.nombre) + '</option>').join('');
     setEstadoLote('');
+    renderPlantilla();
     renderLote();
     loteOverlay.classList.add('show');
   }
-  $('btnLote').addEventListener('click', abrirLote);
+  $('btnLote').addEventListener('click', () => abrirLote());
+  [loteDestino, loteEdificio].forEach(el => el.addEventListener('input', () => { setEstadoLote(''); renderPlantilla(); renderLote(); }));
   $('loteClose').addEventListener('click', () => { loteCola = null; loteOverlay.classList.remove('show'); });
   $('loteTodos').addEventListener('click', enviarATodos);
   $('loteGuiaAbrir').addEventListener('click', () => avanzarGuia(true));
   $('loteGuiaSaltar').addEventListener('click', () => avanzarGuia(false));
   $('loteGuiaDetener').addEventListener('click', terminarGuia);
-  // Al volver de WhatsApp, Enter abre el siguiente chat.
+  // Durante el envío guiado: Enter abre el siguiente chat, S lo salta, Esc detiene.
+  document.addEventListener('keydown', (e) => {
+    if (!loteCola || !loteOverlay.classList.contains('show') || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.target.closest && e.target.closest('textarea, input, select')) return;
+    const k = e.key.toLowerCase();
+    if (k === 'enter') { e.preventDefault(); avanzarGuia(true); }
+    else if (k === 's') { e.preventDefault(); avanzarGuia(false); }
+    else if (k === 'escape') { e.preventDefault(); e.stopPropagation(); terminarGuia(); }
+  }, true);
+  // Al volver de WhatsApp, el foco vuelve al botón del siguiente chat.
   window.addEventListener('focus', () => { if (loteCola && loteOverlay.classList.contains('show')) $('loteGuiaAbrir').focus(); });
   $('loteLista').addEventListener('click', (e) => {
     const b = e.target.closest('[data-lote]');
@@ -4057,7 +4678,12 @@
     const c = byId(db.contratos, b.dataset.id);
     const t = c && inquilinosDe(c)[0];
     if (!t) return;
-    if (b.dataset.lote === 'ver') { openRecordatorio(c.id); return; }
+    if (b.dataset.lote === 'ver') {
+      const dd = deudaDe(c);
+      abrirMensaje(c, DESTINOS[destinoActual()].asunto, mensajeDe(c), DESTINOS[destinoActual()].nota,
+        t.nombre + (dd.monto > 0 ? ' · debe ' + fmtMoney(dd.monto, c.moneda) : ''));
+      return;
+    }
     if (b.dataset.lote === 'wa') abrirWhatsApp(c, t);
     else abrirCorreo(c, t);
     renderLote();
@@ -4138,6 +4764,7 @@
     const out = [];
     db.inquilinos.forEach(t => { if (coincide(t.nombre, t.documento, t.telefono, t.email)) out.push({ tipo:'Inquilino', titulo:t.nombre, sub:[t.documento, t.telefono].filter(Boolean).join(' · '), abrir: () => openTenantDetail(t.id) }); });
     db.propietarios.forEach(p => { if (coincide(p.nombre, p.documento, p.telefono, p.email)) out.push({ tipo:'Propietario', titulo:p.nombre, sub:[p.documento, p.telefono].filter(Boolean).join(' · '), abrir: () => openPropietarioForm(p.id) }); });
+    db.clientes.forEach(x => { if (coincide(x.nombre, x.documento, x.telefono, x.email)) out.push({ tipo:'Cliente', titulo:x.nombre, sub:[x.documento, x.telefono].filter(Boolean).join(' · '), abrir: () => openClienteForm(x.id) }); });
     db.edificios.forEach(b => { if (coincide(b.nombre, b.direccion)) out.push({ tipo:'Edificio', titulo:b.nombre, sub:b.direccion || '', abrir: () => ACTIONS['ver-unidades'](b.id) }); });
     db.unidades.forEach(u => {
       if (!coincide(unidadLabel(u), u.tipo)) return;
@@ -4151,7 +4778,8 @@
       const pg = db.pagos.find(x => Number(x.numero) === n);
       if (pg) out.push({ tipo:'Recibo', titulo:'Recibo No. ' + String(n).padStart(5, '0'), sub:fmtDate(pg.fecha) + ' · ' + fmtMoney(pg.monto, pg.moneda), abrir: () => openPagoForm(pg.id) });
     }
-    return out.slice(0, 40);
+    const VISTA_DE = { Inquilino:'inquilinos', Propietario:'propietarios', Cliente:'clientes', Edificio:'edificios', Apartamento:'unidades', Contrato:'contratos', Caso:'casos', Recibo:'cobros' };
+    return out.filter(x => vistaPermitida(VISTA_DE[x.tipo])).slice(0, 40);
   }
 
   function renderBusqueda(){
@@ -4200,44 +4828,89 @@
   });
 
   // ---------------------------------------------------------------
-  // Casos de cobro y desalojo, y agenda de plazos.
+  // Casos (procesos legales) y agenda de plazos.
   //
-  // Un caso (db.casos) sigue a un contrato con atraso por sus etapas:
-  // intimación, demanda, audiencias, sentencia y ejecución. Guarda los
-  // datos del proceso (tribunal, expediente, alguacil), una lista de
-  // requisitos que se marcan al reunirlos y un historial fechado.
+  // Cada tipo de proceso (PROCESOS) tiene sus etapas, su lista inicial de
+  // requisitos y sus resultados posibles. Un caso (db.casos) es de un
+  // contrato (procesos de alquiler: k.contratoId) o de un cliente (k.clienteId:
+  // un cliente de la sección Clientes o un propietario), y avanza por las
+  // etapas de su tipo. Guarda los datos del proceso (tribunal u oficina,
+  // expediente, alguacil, contraparte, inmueble, monto), los requisitos que
+  // se marcan al reunirlos y un historial fechado.
+  // Las etapas y plazos son orientativos: cada caso puede añadir o quitar
+  // requisitos, y la práctica de cada tribunal varía.
   // La agenda (db.eventos) reúne audiencias, plazos, citas y tareas, más
   // los vencimientos de contratos, que se calculan (no se guardan).
   // ---------------------------------------------------------------
-  const TIPOS_CASO = [
-    { value:'cobro-desalojo', label:'Cobro de alquileres y desalojo' },
-    { value:'cobro', label:'Cobro de alquileres' },
-    { value:'desalojo', label:'Desalojo' },
-    { value:'otro', label:'Otro' }
+  const E = (key, label, evento) => ({ key, label, evento: evento || 'plazo' });
+  const ETAPAS_ALQUILER = [E('intimacion', 'Intimación de pago'), E('demanda', 'Demanda', 'audiencia'), E('audiencia', 'Audiencias', 'audiencia'), E('sentencia', 'Sentencia'), E('ejecucion', 'Ejecución')];
+  const ETAPAS_JUDICIAL = [E('puesta-mora', 'Puesta en mora'), E('demanda', 'Demanda', 'audiencia'), E('audiencia', 'Audiencias', 'audiencia'), E('sentencia', 'Sentencia'), E('ejecucion', 'Ejecución')];
+  const RES_ALQUILER = [['pagado', 'Pagó la deuda'], ['acuerdo', 'Acuerdo de pago'], ['desalojado', 'Desalojo ejecutado'], ['entrega', 'Entregó el inmueble'], ['desistido', 'Desistido'], ['otro', 'Otro']];
+  const RES_JUDICIAL = [['favorable', 'Ganado'], ['acuerdo', 'Acuerdo'], ['pagado', 'Pagó'], ['desfavorable', 'Perdido'], ['desistido', 'Desistido'], ['otro', 'Otro']];
+  const RES_TRAMITE = [['completado', 'Trámite completado'], ['rechazado', 'Rechazado'], ['desistido', 'Desistido'], ['otro', 'Otro']];
+  const PROCESOS = [
+    // Alquileres (de un contrato)
+    { value:'cobro-desalojo', grupo:'Alquileres', label:'Cobro de alquileres y desalojo', parte:'contrato', deuda:true, etapas: ETAPAS_ALQUILER, resultados: RES_ALQUILER,
+      requisitos: ['Contrato de alquiler firmado', 'Certificación del depósito del alquiler (Banco Agrícola)', 'Estado de cuenta de la deuda', 'Poder o autorización del propietario', 'Intimación de pago notificada por alguacil'] },
+    { value:'cobro', grupo:'Alquileres', label:'Cobro de alquileres', parte:'contrato', deuda:true, etapas: ETAPAS_ALQUILER, resultados: RES_ALQUILER,
+      requisitos: ['Contrato de alquiler firmado', 'Estado de cuenta de la deuda', 'Poder o autorización del propietario', 'Intimación de pago notificada por alguacil'] },
+    { value:'desalojo', grupo:'Alquileres', label:'Desalojo por falta de pago', parte:'contrato', deuda:true, etapas: ETAPAS_ALQUILER, resultados: RES_ALQUILER,
+      requisitos: ['Contrato de alquiler firmado', 'Certificación del depósito del alquiler (Banco Agrícola)', 'Estado de cuenta de la deuda', 'Poder o autorización del propietario', 'Intimación de pago notificada por alguacil'] },
+    { value:'desahucio', grupo:'Alquileres', label:'Desahucio (el propietario recupera el inmueble)', parte:'contrato', resultados: RES_ALQUILER,
+      etapas: [E('solicitud-control', 'Solicitud al Control de Alquileres', 'audiencia'), E('resolucion-control', 'Resolución del Control'), E('apelacion', 'Apelación (Comisión de Apelación)', 'audiencia'), E('plazo-desocupar', 'Plazo para desocupar'),
+        E('demanda', 'Demanda', 'audiencia'), E('audiencia', 'Audiencias', 'audiencia'), E('sentencia', 'Sentencia'), E('ejecucion', 'Ejecución')],
+      requisitos: ['Contrato de alquiler firmado', 'Certificado de título o prueba de propiedad', 'Certificación del depósito del alquiler (Banco Agrícola)', 'Prueba del motivo del desahucio (uso personal, reparación...)', 'Poder o autorización del propietario', 'Notificación de la resolución al inquilino'] },
+    { value:'resiliacion', grupo:'Alquileres', label:'Resiliación del contrato por incumplimiento', parte:'contrato', resultados: RES_ALQUILER, etapas: ETAPAS_JUDICIAL,
+      requisitos: ['Contrato de alquiler firmado', 'Prueba del incumplimiento (subarriendo, uso distinto, daños...)', 'Poder o autorización del propietario', 'Puesta en mora notificada por alguacil'] },
+    { value:'embargo-conservatorio', grupo:'Alquileres', label:'Embargo conservatorio de muebles (art. 819 CPC)', parte:'contrato', deuda:true, resultados: RES_JUDICIAL,
+      etapas: [E('mandamiento', 'Mandamiento de pago'), E('embargo', 'Embargo conservatorio'), E('validez', 'Demanda en validez', 'audiencia'), E('sentencia', 'Sentencia'), E('conversion', 'Conversión en embargo ejecutivo'), E('venta', 'Venta en pública subasta', 'audiencia')],
+      requisitos: ['Contrato de alquiler firmado', 'Estado de cuenta de los alquileres vencidos', 'Mandamiento de pago notificado por alguacil', 'Proceso verbal de embargo', 'Designación del guardián de los bienes'] },
+    { value:'deposito', grupo:'Alquileres', label:'Retiro del depósito (Banco Agrícola)', parte:'contrato', resultados: RES_TRAMITE,
+      etapas: [E('solicitud', 'Solicitud'), E('docs-deposito', 'Documentos depositados'), E('autorizacion', 'Autorización'), E('retiro', 'Retiro del depósito')],
+      requisitos: ['Contrato de alquiler firmado', 'Recibo o certificación del depósito', 'Cédula del propietario (o poder)', 'Acta de entrega o constancia de que se desocupó el inmueble'] },
+    // Cobros y daños (de un contrato o de un cliente)
+    { value:'cobro-pesos', grupo:'Cobros y daños', label:'Cobro de pesos', parte:'ambos', monto:true, contraparte:true, etapas: ETAPAS_JUDICIAL, resultados: RES_JUDICIAL,
+      requisitos: ['Documento de la deuda (pagaré, factura, contrato...)', 'Estado de cuenta', 'Intimación de pago notificada por alguacil', 'Poder del cliente'] },
+    { value:'cheque', grupo:'Cobros y daños', label:'Cheque sin fondos (Ley 2859)', parte:'ambos', monto:true, contraparte:true, resultados: RES_JUDICIAL,
+      etapas: [E('protesto', 'Protesto del cheque'), E('comprobacion', 'Comprobación de fondos'), E('querella', 'Querella'), E('conciliacion', 'Conciliación', 'audiencia'), E('audiencia', 'Audiencias', 'audiencia'), E('sentencia', 'Sentencia')],
+      requisitos: ['Original del cheque', 'Acto de protesto', 'Acto de comprobación de fondos', 'Cédula y poder del cliente'] },
+    { value:'danos', grupo:'Cobros y daños', label:'Reparación de daños y perjuicios', parte:'ambos', monto:true, contraparte:true, etapas: ETAPAS_JUDICIAL, resultados: RES_JUDICIAL,
+      requisitos: ['Pruebas de los daños (fotos, informes)', 'Presupuestos o facturas de reparación', 'Puesta en mora notificada por alguacil', 'Poder del cliente'] },
+    // Ocupación sin contrato (de un cliente: el propietario)
+    { value:'intrusos', grupo:'Ocupación sin contrato', label:'Desalojo de intrusos (Abogado del Estado)', parte:'cliente', contraparte:true, inmueble:true, resultados: RES_JUDICIAL,
+      etapas: [E('instancia', 'Instancia ante el Abogado del Estado'), E('intimacion-ocupante', 'Intimación al ocupante'), E('vista', 'Vista o comparecencia', 'audiencia'), E('fuerza-publica', 'Autorización de la fuerza pública'), E('desalojo-ejecutado', 'Desalojo')],
+      requisitos: ['Certificado de título', 'Plano o descripción del inmueble', 'Pruebas de la ocupación', 'Cédula y poder del propietario'] },
+    { value:'violacion-propiedad', grupo:'Ocupación sin contrato', label:'Violación de propiedad (Ley 5869)', parte:'cliente', contraparte:true, inmueble:true, resultados: RES_JUDICIAL,
+      etapas: [E('querella', 'Querella'), E('investigacion', 'Investigación del Ministerio Público'), E('conciliacion', 'Conciliación', 'audiencia'), E('audiencia', 'Audiencias', 'audiencia'), E('sentencia', 'Sentencia')],
+      requisitos: ['Certificado de título o prueba de propiedad', 'Pruebas de la ocupación (fotos, testigos)', 'Cédula y poder del propietario'] },
+    { value:'lanzamiento', grupo:'Ocupación sin contrato', label:'Lanzamiento de lugares', parte:'cliente', contraparte:true, inmueble:true, etapas: ETAPAS_JUDICIAL, resultados: RES_JUDICIAL,
+      requisitos: ['Certificado de título o prueba de propiedad', 'Intimación a desocupar notificada por alguacil', 'Cédula y poder del propietario'] },
+    // Trámites inmobiliarios y notariales (de un cliente)
+    { value:'transferencia', grupo:'Trámites', label:'Transferencia inmobiliaria', parte:'cliente', inmueble:true, contraparte:true, resultados: RES_TRAMITE,
+      etapas: [E('documentos', 'Documentos'), E('contrato-venta', 'Contrato de compraventa'), E('legalizacion', 'Firma y legalización'), E('impuestos', 'Impuestos (DGII)'), E('registro', 'Depósito en el Registro de Títulos'), E('titulo', 'Certificado de título emitido')],
+      requisitos: ['Certificado de título original', 'Cédulas de vendedor y comprador', 'Certificación de estado jurídico del inmueble', 'Contrato de compraventa legalizado', 'Recibo del impuesto de transferencia (DGII)', 'IPI al día (si aplica)'] },
+    { value:'herederos', grupo:'Trámites', label:'Determinación de herederos y partición', parte:'cliente', inmueble:true, resultados: RES_TRAMITE,
+      etapas: [E('documentos', 'Documentos'), E('declaracion-sucesoral', 'Declaración sucesoral (DGII)'), E('instancia-herederos', 'Instancia de determinación de herederos'), E('audiencia', 'Audiencias', 'audiencia'), E('sentencia', 'Sentencia'), E('registro-herederos', 'Registro y transferencia')],
+      requisitos: ['Acta de defunción', 'Actas de nacimiento de los herederos', 'Acta de matrimonio (si aplica)', 'Certificados de título de los inmuebles', 'Acto de notoriedad', 'Declaración y pago del impuesto sucesoral'] },
+    { value:'deslinde', grupo:'Trámites', label:'Deslinde', parte:'cliente', inmueble:true, resultados: RES_TRAMITE,
+      etapas: [E('agrimensor', 'Contratación del agrimensor'), E('autorizacion-mensuras', 'Autorización de Mensuras Catastrales'), E('campo', 'Trabajo de campo y aviso a colindantes'), E('aprobacion', 'Aprobación técnica'), E('audiencia', 'Audiencias', 'audiencia'), E('sentencia', 'Sentencia'), E('titulo', 'Certificado de título emitido')],
+      requisitos: ['Certificado de título o constancia anotada', 'Cédula del propietario', 'Planos del agrimensor', 'Notificación a los colindantes'] },
+    { value:'notarial', grupo:'Trámites', label:'Acto notarial (poder, compraventa, declaración...)', parte:'cliente', contraparte:true, resultados: RES_TRAMITE,
+      etapas: [E('redaccion', 'Redacción'), E('revision', 'Revisión con el cliente'), E('legalizacion', 'Firma y legalización'), E('entrega', 'Entrega o registro')],
+      requisitos: ['Cédulas de los comparecientes', 'Documentos de soporte'] },
+    { value:'otro', grupo:'Otros', label:'Otro proceso', parte:'ambos', contraparte:true, monto:true, resultados: RES_JUDICIAL,
+      etapas: [E('inicio', 'Inicio'), E('tramite', 'En trámite', 'audiencia'), E('resolucion', 'Resolución')], requisitos: ['Poder del cliente'] }
   ];
-  const ETAPAS_CASO = [
-    { key:'intimacion', label:'Intimación de pago' },
-    { key:'demanda', label:'Demanda' },
-    { key:'audiencia', label:'Audiencias' },
-    { key:'sentencia', label:'Sentencia' },
-    { key:'ejecucion', label:'Ejecución' }
-  ];
-  const RESULTADOS_CASO = [
-    { value:'pagado', label:'Pagó la deuda' },
-    { value:'acuerdo', label:'Acuerdo de pago' },
-    { value:'desalojado', label:'Desalojo ejecutado' },
-    { value:'entrega', label:'Entregó el inmueble' },
-    { value:'desistido', label:'Desistido' },
-    { value:'otro', label:'Otro' }
-  ];
-  // Lista de verificación inicial; cada caso puede añadir o quitar puntos.
-  const REQUISITOS_CASO = [
-    'Contrato de alquiler firmado',
-    'Certificación del depósito del alquiler (Banco Agrícola)',
-    'Estado de cuenta de la deuda',
-    'Poder o autorización del propietario',
-    'Intimación de pago notificada por alguacil'
-  ];
+  // Visados y trámites para viajar (guias-visado.js): además de etapas y
+  // requisitos traen la guía para el abogado. p.ayudas: requisito -> cómo
+  // se consigue.
+  (window.rcGuiasVisado ? window.rcGuiasVisado.procesos : []).forEach(g => {
+    PROCESOS.splice(PROCESOS.length - 1, 0, Object.assign({}, g, {
+      etapas: g.etapas.map(e => Object.assign({ evento:'plazo' }, e)),
+      requisitos: g.requisitos.map(r => r.texto),
+      ayudas: new Map(g.requisitos.filter(r => r.ayuda).map(r => [r.texto, r.ayuda]))
+    }));
+  });
   const TIPOS_EVENTO = [
     { value:'audiencia', label:'Audiencia' },
     { value:'plazo', label:'Plazo' },
@@ -4248,15 +4921,35 @@
   const DIAS_SEMANA = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
   const DIAS_LARGOS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
 
-  function etapaLabel(key){ return (ETAPAS_CASO.find(e => e.key === key) || {}).label || key; }
-  function tipoCasoLabel(v){ return (TIPOS_CASO.find(t => t.value === v) || {}).label || v; }
-  function resultadoLabel(v){ return (RESULTADOS_CASO.find(r => r.value === v) || {}).label || v || ''; }
-  function tipoEventoLabel(v){ return (TIPOS_EVENTO.find(t => t.value === v) || {}).label || ({ vencimiento:'Vencimiento', aumento:'Aumento' })[v] || v; }
+  function procesoDe(tipo){ return PROCESOS.find(p => p.value === tipo) || PROCESOS[PROCESOS.length - 1]; }
+  // Las etapas del caso; los casos antiguos de tipo "otro" seguían las de alquiler.
+  function etapasDe(k){
+    const p = procesoDe(k.tipo);
+    return p.etapas.some(e => e.key === k.etapa) ? p.etapas : ETAPAS_ALQUILER;
+  }
+  function etapaLabel(key){
+    for (const p of PROCESOS) { const e = p.etapas.find(x => x.key === key); if (e) return e.label; }
+    return key;
+  }
+  function tipoCasoLabel(v){ return (PROCESOS.find(p => p.value === v) || {}).label || v; }
+  function resultadoLabel(v){
+    for (const p of PROCESOS) { const r = p.resultados.find(x => x[0] === v); if (r) return r[1]; }
+    return v || '';
+  }
+  function tipoEventoLabel(v){ return (TIPOS_EVENTO.find(t => t.value === v) || {}).label || ({ vencimiento:'Vencimiento', aumento:'Aumento', viaje:'Viaje' })[v] || v; }
   function casoAbierto(k){ return k.estado !== 'cerrado'; }
   function casoDeContrato(contratoId){ return db.casos.find(k => k.contratoId === contratoId && casoAbierto(k)) || null; }
+  // Cliente de un caso: uno de la sección Clientes o un propietario.
+  function clienteDe(id){ return id ? (byId(db.clientes, id) || byId(db.propietarios, id)) : null; }
   function casoTitulo(k){
-    const c = byId(db.contratos, k.contratoId);
-    return c ? contractTitle(c) : '(contrato eliminado)';
+    if (k.contratoId) {
+      const c = byId(db.contratos, k.contratoId);
+      return c ? contractTitle(c) : '(contrato eliminado)';
+    }
+    const cl = clienteDe(k.clienteId);
+    const p = procesoDe(k.tipo);
+    if (p.guia) return (cl ? cl.nombre : '(cliente eliminado)') + (k.beneficiario && (!cl || k.beneficiario !== cl.nombre) ? ' · ' + k.beneficiario : '');
+    return (cl ? cl.nombre : '(cliente eliminado)') + (k.contraparte ? ' vs. ' + k.contraparte : '');
   }
   function fmtDiaLargo(s){
     const d = parseDate(s);
@@ -4297,7 +4990,8 @@
   }
   const NOMBRE_MONEDA = { 'RD$':'pesos dominicanos', 'US$':'dólares estadounidenses', '€':'euros', '$':'pesos' };
   const NOMBRE_MONEDA_UNO = { 'RD$':'peso dominicano', 'US$':'dólar estadounidense', '€':'euro', '$':'peso' };
-  // 25000 -> "VEINTICINCO MIL PESOS DOMINICANOS CON 00/100 (RD$ 25,000.00)"
+  // 25000 -> "VEINTICINCO MIL PESOS DOMINICANOS (RD$25,000.00)"; con centavos,
+  // 25000.5 -> "VEINTICINCO MIL PESOS DOMINICANOS CON 50/100 (RD$25,000.50)"
   function montoEnLetras(monto, moneda){
     if (monto == null || isNaN(monto)) return '';
     const entero = Math.floor(Math.abs(monto) + 1e-9);
@@ -4305,17 +4999,129 @@
     const deMillon = entero >= 1e6 && entero % 1e6 === 0 ? ' de' : '';
     const nombre = entero === 1 ? (NOMBRE_MONEDA_UNO[moneda] || 'peso') : (NOMBRE_MONEDA[moneda] || 'pesos');
     return (apocope(numeroEnLetras(entero)) + deMillon + ' ' + nombre).toUpperCase() +
-      ' CON ' + String(centavos).padStart(2, '0') + '/100 (' + fmtMoney(monto, moneda) + ')';
+      (centavos ? ' CON ' + String(centavos).padStart(2, '0') + '/100' : '') + ' (' + (moneda || '') + fmtNumber(monto) + ')';
   }
+  // Para el formulario "Rellenar campos" del redactor (documentos.js).
+  window.rcTexto = { montoEnLetras, numeroEnLetras, fmtNumber };
   function periodosEnTexto(cuotas){
     const meses = cuotas.map(q => fmtPeriodo(q.p));
     return meses.length > 1 ? meses.slice(0, -1).join(', ') + ' y ' + meses[meses.length - 1] : (meses[0] || '');
   }
 
+  // ---------- Clientes (personas o empresas que no son inquilinos) ----------
+  // db.clientes: { id, nombre, sexo ('M'|'F'|'E' empresa), documento,
+  //   nacionalidad, estadoCivil, ocupacion, telefono, email, direccion,
+  //   representante, representanteSexo, representanteDocumento, notas,
+  //   expedienteCarpeta }. Sus casos tienen k.clienteId; sus archivos van al
+  // expediente, como los de los inquilinos.
+  const searchClientes = $('searchClientes');
+  searchClientes.addEventListener('input', renderClientes);
+
+  const CLIENTE_FIELDS = [
+    { name:'nombre', label:'Nombre completo o empresa', required:true, full:true },
+    { name:'sexo', label:'Persona', type:'select', options:[{ value:'', label:'—' }, { value:'M', label:'Hombre' }, { value:'F', label:'Mujer' }, { value:'E', label:'Empresa' }] },
+    { name:'documento', label:'Cédula / RNC', documento:'cedula-rnc', placeholder:'Cédula o RNC' },
+    { name:'nacionalidad', label:'Nacionalidad' },
+    { name:'estadoCivil', label:'Estado civil', type:'select', options:[{ value:'', label:'—' }].concat(ESTADOS_CIVILES.map(e => ({ value:e, label:e }))) },
+    { name:'ocupacion', label:'Ocupación / profesión' },
+    { name:'telefono', label:'Teléfono', type:'tel' },
+    { name:'email', label:'Correo electrónico', type:'email' },
+    { name:'direccion', label:'Domicilio', full:true },
+    { name:'_representante', type:'heading', label:'Si es empresa', help:'Quien firma por ella.' },
+    { name:'representante', label:'Representante legal' },
+    { name:'representanteSexo', label:'Sexo del representante', type:'select', options: SEXOS },
+    { name:'representanteDocumento', label:'Cédula del representante', documento:'cedula', placeholder:'000-0000000-0' },
+    { name:'notas', label:'Notas', type:'textarea', full:true }
+  ];
+
+  function casosDeCliente(id){ return db.casos.filter(k => k.clienteId === id); }
+
+  function renderClientes(){
+    const el = $('tableClientes');
+    if (!db.clientes.length) {
+      el.innerHTML = emptyState('Todavía no hay clientes', 'Personas o empresas para casos que no son de un contrato de alquiler.',
+        '<button type="button" class="btn-brass" data-act="nuevo-cliente">+ Nuevo cliente</button>');
+      return;
+    }
+    const q = normalize(searchClientes.value);
+    const list = db.clientes.filter(x => !q || normalize([x.nombre, x.documento, x.telefono, x.email].join(' ')).includes(q))
+      .sort((a, b) => a.nombre.localeCompare(b.nombre));
+    if (!list.length) { el.innerHTML = emptyState('Sin resultados', 'Ningún cliente coincide con la búsqueda.'); return; }
+    el.innerHTML = '<table class="data-table"><thead><tr><th>Cliente</th><th>Contacto</th><th>Casos</th><th class="num">Honorarios pendientes</th><th></th></tr></thead><tbody>' +
+      list.map(x => {
+        const casos = casosDeCliente(x.id);
+        const abiertos = casos.filter(casoAbierto);
+        return '<tr><td><span class="cell-main">' + esc(x.nombre) + '</span>' + (x.documento ? '<span class="cell-sub">' + esc(x.documento) + '</span>' : '') + '</td>' +
+          '<td>' + (x.telefono ? esc(x.telefono) : '<span class="muted">—</span>') + (x.email ? '<span class="cell-sub">' + esc(x.email) + '</span>' : '') + '</td>' +
+          '<td>' + (casos.length
+            ? '<button type="button" class="link-btn" data-act="casos-cliente" data-id="' + esc(x.id) + '">' + plural(abiertos.length, 'abierto', 'abiertos') + '</button>' +
+              '<span class="cell-sub">' + esc(abiertos.map(k => tipoCasoLabel(k.tipo)).join(' · ') || plural(casos.length, 'caso cerrado', 'casos cerrados')) + '</span>'
+            : '<span class="muted">Ninguno</span>') + '</td>' +
+          '<td class="num">' + (() => {
+            const pend = sumByMoneda(casos.map(honorariosDe).filter(h => h && h.pendiente > 0), h => h.pendiente, h => h.moneda);
+            return Object.keys(pend).length ? moneyLines(pend) : '<span class="muted">—</span>';
+          })() + '</td>' +
+          '<td><div class="row-actions">' +
+            '<button type="button" class="btn-brass" data-act="caso-cliente" data-id="' + esc(x.id) + '">+ Caso</button>' +
+            '<button type="button" class="btn-panel" data-act="editar-cliente" data-id="' + esc(x.id) + '">Editar</button>' +
+            rowMenu([
+              { act:'adjuntar-cliente', id:x.id, label:'Adjuntar archivos…' },
+              x.expedienteCarpeta && { act:'carpeta-cliente', id:x.id, label:'Abrir su carpeta' },
+              { act:'borrar-cliente', id:x.id, label:'Eliminar', danger:true }
+            ]) +
+          '</div></td></tr>';
+      }).join('') + '</tbody></table>';
+  }
+
+  function openClienteForm(id){
+    const current = id ? byId(db.clientes, id) : null;
+    openForm({
+      title: current ? 'Editar cliente' : 'Nuevo cliente',
+      fields: CLIENTE_FIELDS.map(f => f.name !== 'documento' ? f : Object.assign({}, f, {
+        autocompletar: { tipo:'cliente', excluir: current && current.id,
+          campos: { nombre:'nombre', telefono:'telefono', email:'email', direccion:'direccion', sexo:'sexo' } }
+      })),
+      values: current || {},
+      async onSave(values){
+        const repetido = db.clientes.find(x => x.id !== (current && current.id) && normalize(x.nombre) === normalize(values.nombre));
+        if (repetido) return 'Ya hay un cliente llamado "' + repetido.nombre + '".';
+        if (current) Object.assign(current, values);
+        else db.clientes.push(Object.assign({ id: uid('cli'), creado: new Date().toISOString() }, values));
+        return persist();
+      }
+    });
+  }
+
+  async function deleteCliente(id){
+    const x = byId(db.clientes, id);
+    if (!x) return;
+    const casos = casosDeCliente(id);
+    if (casos.length) {
+      await ui.showNotice(x.nombre + ' tiene ' + plural(casos.length, 'caso', 'casos') + '. Para conservar su historial no se puede eliminar.', 'No se puede eliminar');
+      return;
+    }
+    if (!(await ui.showConfirmDialog('¿Eliminar al cliente ' + x.nombre + '? Sus archivos se quedan en la carpeta de trabajo.', 'Eliminar cliente'))) return;
+    db.clientes = db.clientes.filter(c => c.id !== id);
+    await persist();
+    renderActive();
+  }
+
+  async function adjuntarCliente(id){
+    const x = byId(db.clientes, id);
+    if (!x || !window.rcExpediente) return;
+    if (!(await asegurarCarpetaExpediente(x))) return;
+    const r = await window.rcExpediente.add(x.expedienteCarpeta);
+    if (!r.ok) { await ui.showNotice('No se pudieron adjuntar los archivos: ' + r.error); return; }
+    if (r.added.length) ed.setStatus(plural(r.added.length, 'archivo adjuntado', 'archivos adjuntados') + ' al expediente de ' + x.nombre + '.');
+    renderActive();
+  }
+
   // ---------- Vista Casos ----------
   const filterCasosEstado = $('filterCasosEstado');
+  const filterCasosTipo = $('filterCasosTipo');
   const searchCasos = $('searchCasos');
-  [filterCasosEstado, searchCasos].forEach(el => el.addEventListener('input', renderCasos));
+  [filterCasosEstado, filterCasosTipo, searchCasos].forEach(el => el.addEventListener('input', renderCasos));
+  filterCasosTipo.innerHTML = '<option value="">Todos los procesos</option>' + PROCESOS.map(p => '<option value="' + esc(p.value) + '">' + esc(p.grupo + ' · ' + p.label) + '</option>').join('');
 
   function proximoEventoDe(casoId){
     return db.eventos.filter(ev => ev.casoId === casoId && !ev.hecho)
@@ -4323,83 +5129,138 @@
   }
 
   function etapasMiniHtml(k){
-    const i = ETAPAS_CASO.findIndex(e => e.key === k.etapa);
-    return '<div class="caso-mini" title="' + esc(etapaLabel(k.etapa)) + '">' + ETAPAS_CASO.map((e, j) =>
+    const etapas = etapasDe(k);
+    const i = etapas.findIndex(e => e.key === k.etapa);
+    return '<div class="caso-mini" title="' + esc(etapaLabel(k.etapa)) + '">' + etapas.map((e, j) =>
       '<span class="' + (j < i || !casoAbierto(k) ? 'hecha' : j === i ? 'actual' : '') + '"></span>').join('') + '</div>';
+  }
+
+  // Monto del caso: la deuda del contrato en los cobros de alquiler; si no, lo reclamado.
+  function montoCasoHtml(k){
+    const c = k.contratoId && byId(db.contratos, k.contratoId);
+    if (c && procesoDe(k.tipo).deuda) {
+      const d = deudaDe(c);
+      return esc(fmtMoney(d.monto, c.moneda)) + '<span class="cell-sub">' + (d.meses ? plural(d.meses, 'mes', 'meses') : 'Al día') + '</span>';
+    }
+    return k.monto != null ? esc(fmtMoney(k.monto, k.moneda)) + '<span class="cell-sub">Reclamado</span>' : '<span class="muted">—</span>';
   }
 
   function renderCasos(){
     const el = $('tableCasos');
     if (!db.casos.length) {
-      el.innerHTML = emptyState('Sin casos', 'Ábrelo desde un contrato con deuda (menú ⋯) o aquí arriba.',
+      el.innerHTML = emptyState('Sin casos', 'Ábrelo desde un contrato (menú ⋯), un cliente o aquí arriba.',
         '<button type="button" class="btn-brass" data-act="nuevo-caso">+ Nuevo caso</button>');
       return;
     }
     const estado = filterCasosEstado.value;
+    const tipo = filterCasosTipo.value;
     const q = normalize(searchCasos.value);
     const list = db.casos.filter(k => {
       if (estado === 'abiertos' && !casoAbierto(k)) return false;
       if (estado === 'cerrados' && casoAbierto(k)) return false;
-      return !q || normalize([casoTitulo(k), k.tribunal, k.numeroExpediente].join(' ')).includes(q);
+      if (tipo && k.tipo !== tipo) return false;
+      return !q || normalize([casoTitulo(k), tipoCasoLabel(k.tipo), k.tribunal, k.numeroExpediente, k.contraparte, k.inmueble].join(' ')).includes(q);
     }).sort((a, b) => (casoAbierto(b) - casoAbierto(a)) || (b.abiertoEl || '').localeCompare(a.abiertoEl || ''));
     if (!list.length) { el.innerHTML = emptyState('Sin resultados', 'Ningún caso coincide con los filtros.'); return; }
-    el.innerHTML = '<table class="data-table"><thead><tr><th>Caso</th><th>Etapa</th><th class="num">Deuda actual</th><th>Próxima fecha</th><th>Estado</th><th></th></tr></thead><tbody>' +
+    el.innerHTML = '<table class="data-table"><thead><tr><th>Caso</th><th>Etapa</th><th class="num">Monto</th><th>Próxima fecha</th><th>Estado</th><th></th></tr></thead><tbody>' +
       list.map(k => {
-        const c = byId(db.contratos, k.contratoId);
-        const d = c ? deudaDe(c) : { monto:0, meses:0 };
         const ev = proximoEventoDe(k.id);
         return '<tr><td><button type="button" class="link-btn" data-act="ver-caso" data-id="' + esc(k.id) + '">' + esc(casoTitulo(k)) + '</button>' +
             '<span class="cell-sub">' + esc(tipoCasoLabel(k.tipo)) + (k.numeroExpediente ? ' · Exp. ' + esc(k.numeroExpediente) : '') + '</span></td>' +
           '<td>' + etapasMiniHtml(k) + '<span class="cell-sub">' + esc(casoAbierto(k) ? etapaLabel(k.etapa) : resultadoLabel(k.resultado)) + '</span></td>' +
-          '<td class="num">' + (c ? esc(fmtMoney(d.monto, c.moneda)) + '<span class="cell-sub">' + (d.meses ? plural(d.meses, 'mes', 'meses') : 'Al día') + '</span>' : '—') + '</td>' +
+          '<td class="num">' + montoCasoHtml(k) + '</td>' +
           '<td>' + (ev ? '<span class="cell-main">' + esc(fmtDate(ev.fecha)) + (ev.hora ? ' · ' + esc(ev.hora) : '') + '</span><span class="cell-sub">' + esc(tipoEventoLabel(ev.tipo)) + ': ' + esc(ev.titulo) + '</span>' : '<span class="muted">—</span>') + '</td>' +
           '<td>' + (casoAbierto(k) ? badge('proximo', 'Abierto') : badge('finalizado', 'Cerrado')) + '</td>' +
           '<td><div class="row-actions"><button type="button" class="btn-panel" data-act="ver-caso" data-id="' + esc(k.id) + '">Abrir</button></div></td></tr>';
       }).join('') + '</tbody></table>';
   }
 
-  // ---------- Formulario del caso ----------
-  function casoFields(current){
-    const contratos = db.contratos.slice().sort((a, b) => (isActive(b) - isActive(a)) || (deudaDe(b).monto - deudaDe(a).monto));
-    return [
-      { name:'contratoId', label:'Contrato', type:'select', required:true, full:true,
-        options: contratos.map(c => {
-          const d = deudaDe(c);
-          return { value:c.id, label:contractTitle(c) + (d.monto > 0 ? ' — debe ' + fmtMoney(d.monto, c.moneda) : '') + (isActive(c) ? '' : ' (finalizado)') };
-        }) },
-      { name:'tipo', label:'Tipo de caso', type:'select', options:TIPOS_CASO },
-      { name:'abiertoEl', label:'Fecha de apertura', type:'date', required:true },
-      { name:'tribunal', label:'Tribunal', placeholder:'Ej: Juzgado de Paz de la 1ra. Circunscripción del D.N.' , full:true },
-      { name:'numeroExpediente', label:'Número de expediente' },
-      { name:'alguacil', label:'Alguacil', placeholder:'Nombre del ministerial' },
-      { name:'notas', label:'Notas', type:'textarea', full:true }
-    ];
+  // ---------- Nuevo caso: primero el proceso, después sus datos ----------
+  // defaults: { contratoId } desde un contrato o { clienteId } desde un cliente;
+  // solo se ofrecen los procesos que admiten esa parte.
+  function openCasoForm(id, defaults){
+    if (id) return openCasoDatos(byId(db.casos, id));
+    const d = defaults || {};
+    const opciones = PROCESOS.filter(p => d.contratoId ? p.parte !== 'cliente' : d.clienteId ? p.parte !== 'contrato' : true);
+    openForm({
+      title: 'Nuevo caso',
+      subtitle: d.contratoId ? contractTitle(byId(db.contratos, d.contratoId)) : d.clienteId ? (clienteDe(d.clienteId) || {}).nombre : '',
+      fields: [{ name:'tipo', label:'Proceso', type:'select', required:true, full:true,
+        options: opciones.map(p => ({ value:p.value, label:p.grupo + ' · ' + p.label })) }],
+      values: { tipo: d.tipo || (d.contratoId ? 'cobro-desalojo' : opciones[0].value) },
+      onSave(v){ openCasoDatos(null, Object.assign({}, d, { tipo: v.tipo })); return true; }
+    });
   }
 
-  function openCasoForm(id, defaults){
-    if (!db.contratos.length) { ui.showNotice('Para abrir un caso primero tiene que existir el contrato del inquilino.', 'Sin contratos'); return; }
-    const current = id ? byId(db.casos, id) : null;
+  function opcionesClientes(vacio){
+    const nombre = (x) => x.nombre || '';
+    return [{ value:'', label: vacio }]
+      .concat(db.clientes.slice().sort((a, b) => nombre(a).localeCompare(nombre(b))).map(x => ({ value:x.id, label:x.nombre })))
+      .concat(db.propietarios.slice().sort((a, b) => nombre(a).localeCompare(nombre(b))).map(x => ({ value:x.id, label:x.nombre + ' (propietario)' })));
+  }
+
+  // Datos del viaje (procesos de visados): p.campos dice cuáles lleva.
+  const CAMPOS_VIAJE = {
+    beneficiario: (p) => ({ name:'beneficiario', label: p.beneficiarioLabel || 'Persona que viaja', placeholder: p.beneficiarioLabel ? '' : 'Si no es el cliente', full:true }),
+    destino: (p) => ({ name:'destino', label: p.destinoLabel || 'Destino', placeholder: p.destinoLabel ? 'País' : 'Ciudad y país' }),
+    fechaViaje: () => ({ name:'fechaViaje', label:'Fecha del viaje', type:'date' }),
+    fechaRegreso: () => ({ name:'fechaRegreso', label:'Fecha de regreso', type:'date' }),
+    pasaporte: () => ({ name:'pasaporte', label:'Pasaporte No.' }),
+    pasaporteVence: () => ({ name:'pasaporteVence', label:'Vencimiento del pasaporte', type:'date' })
+  };
+
+  function casoFields(p){
+    const contratos = db.contratos.slice().sort((a, b) => (isActive(b) - isActive(a)) || (deudaDe(b).monto - deudaDe(a).monto));
+    const opContratos = contratos.map(c => {
+      const d = deudaDe(c);
+      return { value:c.id, label:contractTitle(c) + (d.monto > 0 ? ' — debe ' + fmtMoney(d.monto, c.moneda) : '') + (isActive(c) ? '' : ' (finalizado)') };
+    });
+    return [
+      p.parte !== 'cliente' && { name:'contratoId', label:'Contrato', type:'select', required: p.parte === 'contrato', full:true,
+        options: (p.parte === 'ambos' ? [{ value:'', label:'— Ninguno —' }] : []).concat(opContratos) },
+      p.parte !== 'contrato' && { name:'clienteId', label:'Cliente', type:'select', required: p.parte === 'cliente', full:true, options: opcionesClientes('— Elige el cliente —') },
+      p.contraparte && { name:'contraparte', label: p.contraparteLabel || 'Contraparte', placeholder: p.contraparteLabel ? '' : 'Ocupante, deudor, emisor del cheque...', full:true },
+      ...(p.campos || []).map(n => CAMPOS_VIAJE[n](p)),
+      p.inmueble && { name:'inmueble', label:'Inmueble', placeholder:'Parcela, matrícula, dirección...', full:true },
+      p.monto && { name:'monto', label:'Monto reclamado', type:'number', min:0, step:'0.01' },
+      p.monto && { name:'moneda', label:'Moneda', type:'select', options: MONEDAS.map(m => ({ value:m, label:m })) },
+      { name:'abiertoEl', label:'Fecha de apertura', type:'date', required:true },
+      { name:'tribunal', label: p.oficina || 'Tribunal u oficina', placeholder: p.oficina ? '' : 'Ej: Juzgado de Paz de la 1ra. Circunscripción del D.N.', full:true },
+      { name:'numeroExpediente', label: p.numero || 'Número de expediente' },
+      !p.guia && { name:'alguacil', label:'Alguacil', placeholder:'Nombre del ministerial' },
+      { name:'notas', label:'Notas', type:'textarea', full:true }
+    ].filter(Boolean);
+  }
+
+  function openCasoDatos(current, defaults){
+    const p = procesoDe(current ? current.tipo : defaults.tipo);
+    if (p.parte === 'contrato' && !db.contratos.length) { ui.showNotice('Este proceso es de un contrato de alquiler, y todavía no hay contratos.', 'Sin contratos'); return; }
+    if (p.parte === 'cliente' && !db.clientes.length && !db.propietarios.length) { ui.showNotice('Primero registra al cliente en la sección Clientes.', 'Sin clientes'); return; }
     openForm({
-      title: current ? 'Editar caso' : 'Nuevo caso de cobro',
-      subtitle: current ? casoTitulo(current) : 'Sigue el proceso de cobro o desalojo de un contrato con atraso.',
-      fields: casoFields(current),
-      values: current || Object.assign({ tipo:'cobro-desalojo', abiertoEl: todayStr() }, defaults),
+      title: current ? 'Editar caso' : 'Nuevo caso: ' + p.label,
+      subtitle: current ? casoTitulo(current) + ' · ' + p.label : '',
+      fields: casoFields(p),
+      values: current || Object.assign({ abiertoEl: todayStr(), moneda: ajuste('moneda') }, defaults),
       async onSave(values){
-        const c = byId(db.contratos, values.contratoId);
-        if (!c) return 'Elige el contrato.';
-        const otro = casoDeContrato(values.contratoId);
-        if (otro && (!current || otro.id !== current.id)) return 'Ese contrato ya tiene un caso abierto. Ábrelo desde la lista de casos.';
+        values.contratoId = values.contratoId || null;
+        values.clienteId = values.clienteId || null;
+        if (!values.contratoId && !values.clienteId) return 'Elige el contrato o el cliente del caso.';
+        const c = values.contratoId ? byId(db.contratos, values.contratoId) : null;
+        // Un mismo contrato puede tener casos de distinto tipo, pero no dos iguales abiertos.
+        const otro = c && db.casos.find(k => k.contratoId === c.id && k.tipo === p.value && casoAbierto(k) && (!current || k.id !== current.id));
+        if (otro) return 'Ese contrato ya tiene un caso de "' + p.label + '" abierto. Ábrelo desde la lista de casos.';
         if (current) {
           Object.assign(current, values);
           return persist();
         }
-        const d = deudaDe(c);
+        const d = c ? deudaDe(c) : null;
         const nuevo = Object.assign({
-          id: uid('cas'), creado: new Date().toISOString(), estado:'abierto', etapa:'intimacion',
-          deudaInicial: d.monto, moneda: c.moneda, mesesIniciales: d.meses,
-          requisitos: REQUISITOS_CASO.map(texto => ({ id: uid('req'), texto, hecho:false })),
-          historial: [{ id: uid('his'), fecha: values.abiertoEl, texto: 'Caso abierto. Deuda: ' + fmtMoney(d.monto, c.moneda) + (d.meses ? ' (' + plural(d.meses, 'mes', 'meses') + ' desde ' + fmtPeriodo(d.primerPeriodo) + ')' : '') + '.' }]
-        }, values);
+          id: uid('cas'), creado: new Date().toISOString(), estado:'abierto', tipo: p.value, etapa: p.etapas[0].key,
+          requisitos: p.requisitos.map(texto => ({ id: uid('req'), texto, hecho:false })),
+          historial: [{ id: uid('his'), fecha: values.abiertoEl, texto: 'Caso abierto: ' + p.label + '.' +
+            (c && p.deuda ? ' Deuda: ' + fmtMoney(d.monto, c.moneda) + (d.meses ? ' (' + plural(d.meses, 'mes', 'meses') + ' desde ' + fmtPeriodo(d.primerPeriodo) + ')' : '') + '.' : '') +
+            (values.monto != null ? ' Monto reclamado: ' + fmtMoney(values.monto, values.moneda) + '.' : '') }]
+        }, c && p.deuda ? { deudaInicial: d.monto, moneda: c.moneda, mesesIniciales: d.meses } : {}, values);
         db.casos.push(nuevo);
         const ok = await persist();
         if (ok) openCaso(nuevo.id); // la ficha queda debajo del formulario, que se cierra al volver
@@ -4427,29 +5288,38 @@
   function renderCasoDetalle(){
     const k = byId(db.casos, casoId);
     if (!k) { closeCaso(); return; }
-    const c = byId(db.contratos, k.contratoId);
-    const d = c ? deudaDe(c) : null;
+    const p = procesoDe(k.tipo);
+    const etapas = etapasDe(k);
+    const c = k.contratoId ? byId(db.contratos, k.contratoId) : null;
+    const cl = clienteDe(k.clienteId);
+    const d = c && p.deuda ? deudaDe(c) : null;
     const abierto = casoAbierto(k);
-    const iEtapa = ETAPAS_CASO.findIndex(e => e.key === k.etapa);
+    const iEtapa = etapas.findIndex(e => e.key === k.etapa);
     const reqs = k.requisitos || [];
     const hechos = reqs.filter(r => r.hecho).length;
     const eventos = db.eventos.filter(ev => ev.casoId === k.id).sort((a, b) => (a.fecha + (a.hora || '')).localeCompare(b.fecha + (b.hora || '')));
     const historial = (k.historial || []).slice().sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '') || (b.id > a.id ? 1 : -1));
     const info = [
-      ['Tipo', tipoCasoLabel(k.tipo)], ['Abierto el', fmtDate(k.abiertoEl)],
-      ['Tribunal', k.tribunal], ['Expediente', k.numeroExpediente], ['Alguacil', k.alguacil],
+      ['Proceso', tipoCasoLabel(k.tipo)], ['Abierto el', fmtDate(k.abiertoEl)],
+      ['Cliente', cl ? cl.nombre + (cl.telefono ? ' · ' + cl.telefono : '') : ''], [p.contraparteLabel || 'Contraparte', k.contraparte], ['Inmueble', k.inmueble],
+      [p.beneficiarioLabel || 'Persona que viaja', k.beneficiario], [p.destinoLabel || 'Destino', k.destino],
+      ['Viaje', k.fechaViaje ? fmtDate(k.fechaViaje) + (k.fechaRegreso ? ' al ' + fmtDate(k.fechaRegreso) : '') : ''],
+      ['Pasaporte', [k.pasaporte, k.pasaporteVence ? 'vence el ' + fmtDate(k.pasaporteVence) : ''].filter(Boolean).join(' · ')],
+      [p.oficina || 'Tribunal u oficina', k.tribunal, false, true], [p.numero || 'Expediente', k.numeroExpediente, false, true], ['Alguacil', k.alguacil],
+      ['Monto reclamado', k.monto != null ? fmtMoney(k.monto, k.moneda) : ''],
       ['Deuda al abrir', k.deudaInicial != null ? fmtMoney(k.deudaInicial, k.moneda) + (k.mesesIniciales ? ' (' + plural(k.mesesIniciales, 'mes', 'meses') + ')' : '') : ''],
       ['Deuda actual', d ? fmtMoney(d.monto, c.moneda) + (d.meses ? ' (' + plural(d.meses, 'mes', 'meses') + ')' : ' · al día') : ''],
       ['Notas', k.notas, true]
-    ];
+    ].filter(([, v, full, siempre]) => v || full || siempre); // lo que no aplica a este proceso no se muestra
     casoBody.innerHTML =
       '<div class="detail-head"><div><h3>' + esc(casoTitulo(k)) + '</h3><div class="modal-sub">' + esc(tipoCasoLabel(k.tipo)) +
         (abierto ? '' : ' · Cerrado el ' + esc(fmtDate(k.cerradoEl)) + ': ' + esc(resultadoLabel(k.resultado))) + '</div></div>' +
         (abierto ? badge('proximo', 'Abierto') : badge('finalizado', 'Cerrado')) + '</div>' +
-      '<ol class="caso-etapas' + (abierto ? '' : ' cerrado') + '">' + ETAPAS_CASO.map((e, j) =>
+      '<ol class="caso-etapas' + (abierto ? '' : ' cerrado') + '">' + etapas.map((e, j) =>
         '<li class="' + (j < iEtapa || !abierto ? 'hecha' : j === iEtapa ? 'actual' : '') + '">' +
           '<button type="button" data-act="caso-etapa" data-id="' + esc(e.key) + '"' + (abierto && j !== iEtapa ? '' : ' disabled') + ' title="' + (j === iEtapa ? 'Etapa actual' : 'Pasar a esta etapa') + '">' +
           '<span class="paso">' + (j < iEtapa || !abierto ? '✓' : j + 1) + '</span>' + esc(e.label) + '</button></li>').join('') + '</ol>' +
+      (p.guia ? guiaCasoHtml(k, p, etapas[iEtapa], abierto) : '') +
       '<div class="caso-grid">' +
         '<section>' +
           '<dl class="detail-grid caso-datos">' + info.map(([label, value, full]) =>
@@ -4457,8 +5327,11 @@
           '<h4 class="detail-section-title">Requisitos <span class="seg-count">' + hechos + '/' + reqs.length + '</span></h4>' +
           '<ul class="caso-reqs">' + reqs.map(r =>
             '<li class="' + (r.hecho ? 'hecho' : '') + '"><label><input type="checkbox" data-act="caso-req" data-id="' + esc(r.id) + '"' + (r.hecho ? ' checked' : '') + '> <span>' + esc(r.texto) + '</span></label>' +
-            '<button type="button" class="icon-x" data-act="caso-req-quitar" data-id="' + esc(r.id) + '" title="Quitar de la lista" aria-label="Quitar de la lista">✕</button></li>').join('') + '</ul>' +
+            (p.ayudas && p.ayudas.has(r.texto) ? '<button type="button" class="req-ayuda-btn" data-act="caso-req-ayuda" title="Cómo se consigue" aria-label="Cómo se consigue" aria-expanded="false">?</button>' : '') +
+            '<button type="button" class="icon-x" data-act="caso-req-quitar" data-id="' + esc(r.id) + '" title="Quitar de la lista" aria-label="Quitar de la lista">✕</button>' +
+            (p.ayudas && p.ayudas.has(r.texto) ? '<p class="req-ayuda" hidden>' + esc(p.ayudas.get(r.texto)) + '</p>' : '') + '</li>').join('') + '</ul>' +
           '<div class="note-add caso-req-add"><input type="text" id="casoReqTexto" placeholder="Añadir otro requisito..."><button type="button" class="btn-panel" data-act="caso-req-agregar">Añadir</button></div>' +
+          contratoServiciosHtml(k) +
         '</section>' +
         '<section>' +
           '<div class="caso-sec-head"><h4 class="detail-section-title">Fechas</h4><button type="button" class="link-btn" data-act="caso-agendar">+ Agendar</button></div>' +
@@ -4471,7 +5344,44 @@
         '</section>' +
       '</div>';
     $('casoCerrar').textContent = abierto ? 'Cerrar caso…' : 'Reabrir caso';
-    $('casoRedactar').disabled = !c;
+    $('casoRedactar').disabled = !c && !cl;
+  }
+
+  // Guía del proceso (visados y trámites para viajar): qué hacer en la etapa
+  // actual, avisos del pasaporte y, desplegable, la guía completa.
+  function avisosViaje(k){
+    const hoy = todayStr();
+    const out = [];
+    const p = procesoDe(k.tipo);
+    if (!(p.campos || []).includes('pasaporteVence')) return out;
+    const base = k.fechaRegreso || k.fechaViaje;
+    if (k.pasaporteVence && k.pasaporteVence < hoy) out.push(['atrasado', 'El pasaporte venció el ' + fmtDate(k.pasaporteVence) + '. Hay que renovarlo antes de seguir.']);
+    else if (k.pasaporteVence && base && k.pasaporteVence < addMonths(base, 6)) out.push(['por-vencer', 'El pasaporte vence el ' + fmtDate(k.pasaporteVence) + ', menos de 6 meses después del ' + (k.fechaRegreso ? 'regreso' : 'viaje') + '. Muchos países exigen 6 meses de vigencia: conviene renovarlo.']);
+    else if (k.pasaporteVence && !base && k.pasaporteVence < addMonths(hoy, 6)) out.push(['por-vencer', 'El pasaporte vence el ' + fmtDate(k.pasaporteVence) + ', en menos de 6 meses.']);
+    if (k.fechaViaje && k.fechaViaje >= hoy && daysBetween(hoy, k.fechaViaje) <= 30) out.push(['proximo', 'El viaje es ' + cuandoEs(k.fechaViaje) + ' (' + fmtDate(k.fechaViaje) + ').']);
+    if (casoAbierto(k) && !k.pasaporteVence && k.tipo !== 'pasaporte') out.push(['parcial', 'Anota el pasaporte y su vencimiento con "Editar" para recibir avisos.']);
+    return out;
+  }
+  function pasosHtml(e){
+    return '<ol class="guia-pasos">' + (e.pasos || []).map(x => '<li>' + esc(x) + '</li>').join('') + '</ol>' +
+      (e.consejo ? '<p class="guia-consejo">' + esc(e.consejo) + '</p>' : '');
+  }
+  function guiaCasoHtml(k, p, etapa, abierto){
+    const g = p.guia;
+    const revisada = window.rcGuiasVisado ? window.rcGuiasVisado.revisada : '';
+    return '<div class="guia">' +
+      avisosViaje(k).map(([key, txt]) => '<div class="guia-aviso">' + badge(key, key === 'proximo' ? 'Viaje' : key === 'parcial' ? 'Datos' : 'Pasaporte') + '<span>' + esc(txt) + '</span></div>').join('') +
+      (abierto && etapa ? '<div class="guia-ahora"><div class="guia-et">Qué hacer ahora · ' + esc(etapa.label) + '</div>' + pasosHtml(etapa) + '</div>' : '') +
+      '<details class="guia-todo"><summary>Guía completa del proceso</summary>' +
+        '<p>' + esc(g.resumen) + '</p>' +
+        p.etapas.map((e, i) => '<h5>' + (i + 1) + '. ' + esc(e.label) + '</h5>' + pasosHtml(e)).join('') +
+        (g.consejos && g.consejos.length ? '<h5>Consejos</h5><ul class="guia-pasos">' + g.consejos.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul>' : '') +
+        (g.modelos && g.modelos.length ? '<h5>Modelos del Redactor</h5><div class="guia-modelos">' + g.modelos.map(m => '<span>' + esc(m.replace(/^[^-]+ - /, '')) + '</span>').join('') +
+          '<button type="button" class="btn-panel" data-act="caso-redactar">Redactar documento</button></div>' : '') +
+        '<h5>Enlaces oficiales</h5><ul class="guia-enlaces">' + g.enlaces.map(l => '<li><a href="' + esc(l.url) + '" target="_blank" rel="noopener">' + esc(l.label) + '</a></li>').join('') + '</ul>' +
+        '<p class="guia-nota">Guía orientativa revisada en ' + esc(revisada) + '. Los requisitos, tarifas y plazos los fija cada institución y cambian: confírmalos en los enlaces oficiales.</p>' +
+      '</details>' +
+    '</div>';
   }
 
   async function guardarCaso(){
@@ -4487,7 +5397,8 @@
   function avanzarEtapa(etapa){
     const k = byId(db.casos, casoId);
     if (!k) return;
-    const proxTipo = etapa === 'audiencia' || etapa === 'demanda' ? 'audiencia' : 'plazo';
+    const e = etapasDe(k).find(x => x.key === etapa) || { evento:'plazo' };
+    const proxTipo = TIPOS_EVENTO.some(t => t.value === e.evento) ? e.evento : 'plazo';
     openForm({
       title: 'Pasar a: ' + etapaLabel(etapa),
       subtitle: casoTitulo(k),
@@ -4495,13 +5406,21 @@
         { name:'fecha', label:'Fecha', type:'date', required:true },
         { name:'nota', label:'Detalle', type:'textarea', full:true, placeholder: etapa === 'intimacion' ? 'Acto núm..., notificado por...' : etapa === 'demanda' ? 'Demanda depositada en...' : 'Qué ocurrió' },
         { name:'_prox', type:'heading', label:'Próxima fecha', help:'Opcional.' },
+        ...camposPlazo(false),
         { name:'proxFecha', label:'Fecha', type:'date' },
         { name:'proxHora', label:'Hora', type:'time' },
         { name:'proxTipo', label:'Tipo', type:'select', options:TIPOS_EVENTO },
         { name:'proxTitulo', label:'Descripción', placeholder: proxTipo === 'audiencia' ? 'Audiencia de conocimiento' : 'Vence el plazo de...' }
       ],
       values: { fecha: todayStr(), proxTipo },
+      afterRender: (root) => actualizarPlazo(root, 'fecha', 'proxFecha', 'proxTitulo'),
+      onInput(root, name){
+        if (name === 'proxTitulo') root.querySelector('[name="proxTitulo"]').dataset.auto = '';
+        if (name === 'plazoTipo' && root.querySelector('[name="plazoTipo"]').value) root.querySelector('[name="proxTipo"]').value = 'plazo';
+        if (/^plazo|^fecha$/.test(name)) actualizarPlazo(root, 'fecha', 'proxFecha', 'proxTitulo');
+      },
       async onSave(v){
+        quitarCamposPlazo(v);
         k.etapa = etapa;
         anotarCaso(k, 'Etapa: ' + etapaLabel(etapa) + '.' + (v.nota ? ' ' + v.nota : ''), v.fecha, etapa);
         if (v.proxFecha) {
@@ -4518,25 +5437,26 @@
   async function cerrarOReabrirCaso(){
     const k = byId(db.casos, casoId);
     if (!k) return;
+    const p = procesoDe(k.tipo);
     if (!casoAbierto(k)) {
-      const otro = casoDeContrato(k.contratoId);
-      if (otro) { await ui.showNotice('Ese contrato ya tiene otro caso abierto.', 'No se puede reabrir'); return; }
+      const otro = k.contratoId && db.casos.find(x => x.id !== k.id && x.contratoId === k.contratoId && x.tipo === k.tipo && casoAbierto(x));
+      if (otro) { await ui.showNotice('Ese contrato ya tiene otro caso de este tipo abierto.', 'No se puede reabrir'); return; }
       k.estado = 'abierto';
       k.cerradoEl = null;
       anotarCaso(k, 'Caso reabierto.');
       return guardarCaso();
     }
-    const c = byId(db.contratos, k.contratoId);
+    const c = k.contratoId ? byId(db.contratos, k.contratoId) : null;
     openForm({
       title: 'Cerrar caso',
       subtitle: casoTitulo(k),
       fields: [
-        { name:'resultado', label:'Resultado', type:'select', required:true, options:RESULTADOS_CASO },
+        { name:'resultado', label:'Resultado', type:'select', required:true, options: p.resultados.map(([value, label]) => ({ value, label })) },
         { name:'cerradoEl', label:'Fecha', type:'date', required:true },
         { name:'nota', label:'Detalle', type:'textarea', full:true },
-        c && isActive(c) && { name:'finalizarContrato', label:'Finalizar también el contrato (el apartamento queda disponible)', type:'checkbox', full:true }
+        c && isActive(c) && p.parte === 'contrato' && { name:'finalizarContrato', label:'Finalizar también el contrato (el apartamento queda disponible)', type:'checkbox', full:true }
       ].filter(Boolean),
-      values: { cerradoEl: todayStr(), resultado: c && deudaDe(c).monto === 0 ? 'pagado' : '' },
+      values: { cerradoEl: todayStr(), resultado: c && p.deuda && deudaDe(c).monto === 0 ? 'pagado' : '' },
       async onSave(v){
         k.estado = 'cerrado';
         k.resultado = v.resultado;
@@ -4553,6 +5473,232 @@
         return ok;
       }
     });
+  }
+
+  // ---------- Contrato de servicios y honorarios del caso ----------
+  // Cada caso tiene su contrato con el cliente, como el de un inquilino: se
+  // redacta con un modelo (barra del redactor: "Guardar en el contrato"), su
+  // PDF va al expediente del cliente y se sube la versión firmada.
+  //   k.documentoHtml, k.documentoActualizado, k.pdfArchivo, k.firmado = { archivo, fecha }
+  // Honorarios acordados y pagos recibidos:
+  //   k.honorarios = { tipo: 'fijo'|'cuota-litis'|'iguala', monto, porcentaje, moneda, desde }
+  //   k.pagosHonorarios = [{ id, numero, fecha, monto, metodo, referencia, nota }]
+  // El cliente es el de la sección Clientes o, en los casos de un contrato
+  // de alquiler, el propietario.
+  const TIPOS_HONORARIOS = [
+    { value:'fijo', label:'Monto fijo' },
+    { value:'cuota-litis', label:'Cuota litis (porcentaje de lo que se obtenga)' },
+    { value:'iguala', label:'Iguala mensual' }
+  ];
+  function clienteServicios(k){
+    if (k.clienteId) return clienteDe(k.clienteId);
+    const c = k.contratoId && byId(db.contratos, k.contratoId);
+    return c ? propietarioDe(byId(db.unidades, c.unidadId)) : null;
+  }
+  function baseArchivoServicios(k){
+    return ('Contrato de servicios - ' + tipoCasoLabel(k.tipo).replace(/\s*\(.*\)$/, '') + ' - ' + (k.abiertoEl || todayStr())).normalize('NFD').replace(/[̀-ͯ]/g, '')
+      .replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 100);
+  }
+  function mesesEntre(desde, hasta){
+    if (!desde || !hasta || hasta < desde) return 0;
+    const [y1, m1] = desde.split('-').map(Number), [y2, m2] = hasta.split('-').map(Number);
+    return (y2 - y1) * 12 + (m2 - m1) + 1;
+  }
+  function honorariosDe(k){
+    const h = k.honorarios;
+    const pagos = k.pagosHonorarios || [];
+    const pagado = round2(pagos.reduce((s, x) => s + (Number(x.monto) || 0), 0));
+    if (!h || !h.tipo) return pagos.length ? { moneda: (pagos[0] && pagos[0].moneda) || ajuste('moneda'), texto:'Sin acordar', acordado:null, pagado, pendiente:null } : null;
+    const moneda = h.moneda || ajuste('moneda');
+    let acordado = null, texto = '', estimado = false;
+    if (h.tipo === 'fijo') { acordado = Number(h.monto) || 0; texto = fmtMoney(acordado, moneda); }
+    else if (h.tipo === 'cuota-litis') {
+      const pct = Number(h.porcentaje) || 0;
+      texto = fmtNumber(pct).replace(/[.,]00$/, '') + '% de lo que se obtenga';
+      if (k.monto != null) { acordado = round2(k.monto * pct / 100); estimado = true; }
+    } else if (h.tipo === 'iguala') {
+      const mensual = Number(h.monto) || 0;
+      const meses = mesesEntre(monthOf(h.desde || k.abiertoEl || todayStr()), monthOf(casoAbierto(k) ? todayStr() : (k.cerradoEl || todayStr())));
+      acordado = round2(mensual * meses);
+      texto = fmtMoney(mensual, moneda) + ' al mes (' + plural(meses, 'mes', 'meses') + ')';
+    }
+    return { moneda, texto, acordado, estimado, pagado, pendiente: acordado != null ? round2(acordado - pagado) : null };
+  }
+
+  function contratoServiciosHtml(k){
+    const cl = clienteServicios(k);
+    const h = honorariosDe(k);
+    const pagos = (k.pagosHonorarios || []).slice().sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
+    const estadoDoc = k.firmado
+      ? '<button type="button" class="link-btn" data-act="caso-ver-firmado">Firmado ✓</button><span class="cell-sub">Subido el ' + esc(new Date(k.firmado.fecha).toLocaleDateString()) + '</span>'
+      : k.documentoHtml ? '<span class="cell-main">Redactado</span><span class="cell-sub">sin firmar</span>' : '<span class="muted">Sin redactar</span>';
+    return '<h4 class="detail-section-title">Contrato y honorarios' + (cl ? ' <span class="seg-count">' + esc(cl.nombre) + '</span>' : '') + '</h4>' +
+      '<div class="caso-servicios">' +
+        '<div class="caso-serv-fila"><div>' + estadoDoc + '</div><div class="row-actions">' +
+          '<button type="button" class="btn-panel" data-act="caso-contrato">' + (k.documentoHtml ? 'Abrir contrato' : 'Redactar contrato') + '</button>' +
+          (k.documentoHtml ? '<button type="button" class="btn-panel" data-act="caso-contrato-pdf">PDF</button>' : '') +
+          '<button type="button" class="btn-panel" data-act="caso-subir-firmado">' + (k.firmado ? 'Reemplazar firmado…' : 'Subir firmado…') + '</button>' +
+        '</div></div>' +
+        '<div class="caso-serv-fila"><div>' + (h
+          ? '<span class="cell-main">' + esc(h.texto) + '</span><span class="cell-sub">Pagado ' + esc(fmtMoney(h.pagado, h.moneda)) +
+            (h.pendiente != null ? ' · ' + (h.pendiente > 0 ? '<b class="warn-text">pendiente ' + esc(fmtMoney(h.pendiente, h.moneda)) + '</b>' : 'saldado') + (h.estimado ? ' (estimado sobre lo reclamado)' : '') : '') + '</span>'
+          : '<span class="muted">Honorarios sin acordar</span>') + '</div><div class="row-actions">' +
+          '<button type="button" class="btn-panel" data-act="caso-honorarios">Honorarios…</button>' +
+          '<button type="button" class="btn-brass" data-act="caso-pago-honorarios">Registrar pago</button>' +
+        '</div></div>' +
+        (pagos.length ? '<ul class="caso-pagos">' + pagos.map(x => '<li><span>' + esc(fmtDate(x.fecha)) + ' · Recibo No. ' + esc(String(x.numero).padStart(5, '0')) + (x.metodo ? ' · ' + esc(x.metodo) : '') + '</span>' +
+          '<span class="cell-main">' + esc(fmtMoney(x.monto, x.moneda || (h && h.moneda))) + '</span>' +
+          '<button type="button" class="link-btn" data-act="caso-recibo-honorarios" data-id="' + esc(x.id) + '">Recibo</button>' +
+          '<button type="button" class="icon-x" data-act="caso-pago-borrar" data-id="' + esc(x.id) + '" title="Eliminar pago" aria-label="Eliminar pago">✕</button></li>').join('') + '</ul>' : '') +
+      '</div>';
+  }
+
+  // Documento: redactar con un modelo o abrir el guardado.
+  async function abrirContratoServicios(k){
+    if (!clienteServicios(k)) { await ui.showNotice('Elige el cliente del caso (Editar) para redactar su contrato.', 'Falta el cliente'); return; }
+    closeCaso();
+    const c = k.contratoId ? byId(db.contratos, k.contratoId) : null;
+    if (k.documentoHtml) {
+      if (linkedCasoId !== k.id) {
+        if (!(await confirmReplaceEditor(null))) return;
+        ed.loadHtml(k.documentoHtml);
+        ed.setStatus('Contrato de servicios de ' + casoTitulo(k) + ' abierto.');
+      }
+      linkCaso(k);
+      showView('redactor');
+      return;
+    }
+    openTemplatePicker(c, k, true);
+  }
+  async function guardarDocumentoServicios(k){
+    if (!k) return;
+    if (!ed.hasContent()) { await ui.showNotice('El documento está vacío.'); return; }
+    k.documentoHtml = ed.getHtml();
+    k.documentoActualizado = new Date().toISOString();
+    if (!(await persist())) return;
+    ed.setStatus('Contrato de servicios guardado en el caso de ' + casoTitulo(k) + '.');
+    updateLinkBar();
+    if (await guardarPdfServicios(k, true)) ed.setStatus('Contrato de servicios guardado en el caso de ' + casoTitulo(k) + ' y su PDF en el expediente.');
+  }
+  async function guardarPdfServicios(k, silencioso){
+    const cl = clienteServicios(k);
+    if (!cl || !window.rcExpediente || !ed.datosPdf) return false;
+    if (silencioso && !(ed.hasWorkFolder && ed.hasWorkFolder())) return false;
+    if (!(await asegurarCarpetaExpediente(cl))) return false;
+    const r = await window.rcExpediente.pdf(cl.expedienteCarpeta, baseArchivoServicios(k) + '.pdf', ed.datosPdf());
+    if (!r.ok) { if (!silencioso) await ui.showNotice('No se pudo guardar el PDF: ' + r.error); return false; }
+    k.pdfArchivo = r.name;
+    await persist();
+    return r.name;
+  }
+  async function abrirArchivoServicios(k, nombre){
+    const cl = clienteServicios(k);
+    const r = cl && cl.expedienteCarpeta && nombre ? await window.rcExpediente.open(cl.expedienteCarpeta, nombre) : { ok:false };
+    if (!r.ok) await ui.showNotice('No se encontró "' + (nombre || 'el archivo') + '" en el expediente de ' + (cl ? cl.nombre : 'el cliente') + '. Puede que se haya movido o borrado.', 'Archivo no encontrado');
+    return r.ok;
+  }
+  async function pdfServicios(k){
+    const cl = clienteServicios(k);
+    if (!k.documentoHtml || !window.rcExpediente) return;
+    if (k.pdfArchivo && cl && cl.expedienteCarpeta && (await window.rcExpediente.open(cl.expedienteCarpeta, k.pdfArchivo)).ok) return;
+    if (linkedCasoId !== k.id) {
+      if (!(await confirmReplaceEditor(null))) return;
+      ed.loadHtml(k.documentoHtml);
+      linkCaso(k);
+    }
+    const nombre = await guardarPdfServicios(k, false);
+    if (nombre) await abrirArchivoServicios(k, nombre);
+    renderCasoDetalle();
+  }
+  async function subirFirmadoServicios(k){
+    const cl = clienteServicios(k);
+    if (!cl || !window.rcExpediente) { await ui.showNotice('Elige el cliente del caso (Editar) para guardar su contrato firmado.', 'Falta el cliente'); return; }
+    if (!(await asegurarCarpetaExpediente(cl))) return;
+    if (k.firmado && !(await ui.showConfirmDialog('Este caso ya tiene su contrato firmado ("' + k.firmado.archivo + '"). ¿Reemplazarlo?', 'Contrato firmado'))) return;
+    const r = await window.rcExpediente.subir(cl.expedienteCarpeta, baseArchivoServicios(k) + ' (firmado)', 'Contrato de servicios firmado');
+    if (r.canceled) return;
+    if (!r.ok) { await ui.showNotice('No se pudo subir el archivo: ' + r.error); return; }
+    k.firmado = { archivo: r.name, fecha: new Date().toISOString() };
+    anotarCaso(k, 'Contrato de servicios firmado subido: ' + r.name + '.');
+    guardarCaso();
+  }
+
+  // Honorarios acordados
+  function openHonorariosForm(k){
+    const h = k.honorarios || {};
+    openForm({
+      title: 'Honorarios',
+      subtitle: casoTitulo(k) + ' · ' + tipoCasoLabel(k.tipo),
+      fields: [
+        { name:'tipo', label:'Tipo', type:'select', required:true, options: TIPOS_HONORARIOS, full:true },
+        { name:'monto', label:'Monto (fijo o mensual)', type:'number', min:0, step:'0.01' },
+        { name:'porcentaje', label:'Porcentaje (cuota litis)', type:'number', min:0, max:100, step:'0.01' },
+        { name:'moneda', label:'Moneda', type:'select', options: MONEDAS.map(m => ({ value:m, label:m })) },
+        { name:'desde', label:'Fecha del contrato', type:'date' }
+      ],
+      values: Object.assign({ tipo:'fijo', moneda: k.moneda || ajuste('moneda'), desde: k.abiertoEl }, h),
+      async onSave(v){
+        if ((v.tipo === 'fijo' || v.tipo === 'iguala') && !(v.monto > 0)) return 'Indica el monto.';
+        if (v.tipo === 'cuota-litis' && !(v.porcentaje > 0 && v.porcentaje <= 100)) return 'Indica el porcentaje (de 1 a 100).';
+        k.honorarios = v;
+        anotarCaso(k, 'Honorarios: ' + honorariosDe(k).texto + '.');
+        const ok = await persist();
+        if (ok) renderCasoDetalle();
+        return ok;
+      }
+    });
+  }
+
+  // Pagos de honorarios, con su número de recibo
+  function siguienteReciboHonorarios(){
+    return db.casos.reduce((max, k) => Math.max(max, ...(k.pagosHonorarios || []).map(x => Number(x.numero) || 0)), 0) + 1;
+  }
+  function openPagoHonorariosForm(k){
+    const h = honorariosDe(k);
+    openForm({
+      title: 'Pago de honorarios',
+      subtitle: casoTitulo(k) + (h && h.pendiente > 0 ? ' · pendiente ' + fmtMoney(h.pendiente, h.moneda) : ''),
+      fields: [
+        { name:'fecha', label:'Fecha', type:'date', required:true },
+        { name:'monto', label:'Monto', type:'number', required:true, min:0, step:'0.01' },
+        { name:'moneda', label:'Moneda', type:'select', options: MONEDAS.map(m => ({ value:m, label:m })) },
+        { name:'metodo', label:'Método', type:'select', options: METODOS_PAGO.map(m => ({ value:m, label:m })) },
+        { name:'referencia', label:'Referencia / No. de transacción' },
+        { name:'nota', label:'Concepto', placeholder:'Anticipo, saldo, cuota...', full:true }
+      ],
+      values: { fecha: todayStr(), monto: h && h.pendiente > 0 ? h.pendiente : '', moneda: h ? h.moneda : ajuste('moneda'), metodo: METODOS_PAGO[0] },
+      async onSave(v){
+        if (!(v.monto > 0)) return 'Indica el monto.';
+        const pago = Object.assign({ id: uid('hon'), numero: siguienteReciboHonorarios() }, v);
+        k.pagosHonorarios = (k.pagosHonorarios || []).concat(pago);
+        anotarCaso(k, 'Pago de honorarios: ' + fmtMoney(v.monto, v.moneda) + (v.nota ? ' (' + v.nota + ')' : '') + '. Recibo No. ' + String(pago.numero).padStart(5, '0') + '.', v.fecha);
+        const ok = await persist();
+        if (ok) renderCasoDetalle();
+        return ok;
+      }
+    });
+  }
+  async function borrarPagoHonorarios(k, id){
+    const x = (k.pagosHonorarios || []).find(p => p.id === id);
+    if (!x || !(await ui.showConfirmDialog('¿Eliminar el pago de ' + fmtMoney(x.monto, x.moneda) + ' del ' + fmtDate(x.fecha) + ' (recibo No. ' + String(x.numero).padStart(5, '0') + ')?', 'Eliminar pago'))) return;
+    k.pagosHonorarios = k.pagosHonorarios.filter(p => p.id !== id);
+    guardarCaso();
+  }
+  function reciboHonorariosHtml(k, x){
+    const cl = clienteServicios(k) || {};
+    const linea = (label, valor) => '<tr><td style="padding:5px 0;color:#555;width:150px;">' + label + '</td><td style="padding:5px 0;">' + valor + '</td></tr>';
+    return '<div style="max-width:620px;margin:0 auto;font-size:11pt;">' +
+      '<table style="width:100%;border-collapse:collapse;"><tr><td><div style="font-size:16pt;font-weight:bold;letter-spacing:.03em;">RECIBO DE HONORARIOS</div>' +
+        '<div style="color:#444;">' + esc(ajuste('despacho') || ajuste('abogadoNombre') || '') + '</div></td>' +
+        '<td style="text-align:right;vertical-align:top;"><b>No. ' + esc(String(x.numero).padStart(5, '0')) + '</b><br>' + esc(fmtDate(x.fecha)) + '</td></tr></table>' +
+      '<table style="width:100%;border-collapse:collapse;margin-top:18px;">' +
+        linea('Recibimos de', '<b>' + esc(cl.nombre || '—') + '</b>' + (cl.documento ? ' · ' + esc(cl.documento) : '')) +
+        linea('La suma de', '<b>' + esc(montoEnLetras(x.monto, x.moneda)) + '</b>') +
+        linea('Por concepto de', 'Honorarios profesionales' + (x.nota ? ' (' + esc(x.nota) + ')' : '') + ': ' + esc(tipoCasoLabel(k.tipo)) + ' — ' + esc(casoTitulo(k))) +
+        (x.metodo ? linea('Forma de pago', esc(x.metodo) + (x.referencia ? ' · Ref. ' + esc(x.referencia) : '')) : '') +
+      '</table>' +
+      '<div style="margin:56px auto 0;width:260px;border-top:1px solid #333;padding-top:6px;text-align:center;">' + esc(ajuste('abogadoNombre') || ajuste('firma') || '') + '</div>' +
+    '</div>';
   }
 
   async function borrarCaso(){
@@ -4576,6 +5722,12 @@
       r.hecho = !r.hecho;
       guardarCaso();
     },
+    'caso-req-ayuda': (_id, btn) => {
+      const ayuda = btn.closest('li').querySelector('.req-ayuda');
+      ayuda.hidden = !ayuda.hidden;
+      btn.setAttribute('aria-expanded', String(!ayuda.hidden));
+    },
+    'caso-redactar': () => $('casoRedactar').click(),
     'caso-req-quitar': async (id) => {
       const k = byId(db.casos, casoId);
       if (!k) return;
@@ -4603,6 +5755,18 @@
       guardarCaso();
     },
     'caso-agendar': () => openEventoForm(null, { casoId }),
+    'caso-contrato': () => abrirContratoServicios(byId(db.casos, casoId)),
+    'caso-contrato-pdf': () => pdfServicios(byId(db.casos, casoId)),
+    'caso-subir-firmado': () => subirFirmadoServicios(byId(db.casos, casoId)),
+    'caso-ver-firmado': () => { const k = byId(db.casos, casoId); if (k && k.firmado) abrirArchivoServicios(k, k.firmado.archivo); },
+    'caso-honorarios': () => openHonorariosForm(byId(db.casos, casoId)),
+    'caso-pago-honorarios': () => openPagoHonorariosForm(byId(db.casos, casoId)),
+    'caso-pago-borrar': (id) => borrarPagoHonorarios(byId(db.casos, casoId), id),
+    'caso-recibo-honorarios': (id) => {
+      const k = byId(db.casos, casoId);
+      const x = k && (k.pagosHonorarios || []).find(p => p.id === id);
+      if (x) printHtml(reciboHonorariosHtml(k, x), 'Recibo_honorarios_' + String(x.numero).padStart(5, '0'));
+    },
     'evento-hecho': toggleEventoHecho,
     'editar-evento': (id) => openEventoForm(id),
     'borrar-evento': borrarEvento,
@@ -4615,9 +5779,124 @@
   $('casoBorrar').addEventListener('click', borrarCaso);
   $('casoRedactar').addEventListener('click', () => {
     const k = byId(db.casos, casoId);
-    const c = k && byId(db.contratos, k.contratoId);
-    if (c) openTemplatePicker(c, k);
+    if (!k) return;
+    const c = k.contratoId ? byId(db.contratos, k.contratoId) : null;
+    if (c || clienteDe(k.clienteId)) openTemplatePicker(c, k);
   });
+
+  // ---------- Feriados y plazos procesales ----------
+  // Días feriados de la República Dominicana. Los movibles siguen la Ley
+  // 139-97: si caen martes o miércoles pasan al lunes anterior; si caen
+  // jueves o viernes, al lunes siguiente. Viernes Santo y Corpus Christi
+  // dependen de la Pascua.
+  const FERIADOS_FIJOS = [['01-01', 'Año Nuevo'], ['01-06', 'Día de los Santos Reyes', true], ['01-21', 'Día de la Altagracia'],
+    ['01-26', 'Día de Duarte', true], ['02-27', 'Día de la Independencia'], ['05-01', 'Día del Trabajo', true],
+    ['08-16', 'Día de la Restauración', true], ['09-24', 'Día de las Mercedes'], ['11-06', 'Día de la Constitución', true], ['12-25', 'Navidad']];
+  function pascua(y){
+    const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25);
+    const g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4;
+    const l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451), n = h + l - 7 * m + 114;
+    return y + '-' + String(Math.floor(n / 31)).padStart(2, '0') + '-' + String(n % 31 + 1).padStart(2, '0');
+  }
+  const feriadosPorAnio = new Map();
+  function feriadosDe(y){
+    if (feriadosPorAnio.has(y)) return feriadosPorAnio.get(y);
+    const out = new Map();
+    FERIADOS_FIJOS.forEach(([md, nombre, movible]) => {
+      let f = y + '-' + md;
+      const dia = parseDate(f).getDay();
+      if (movible && (dia === 2 || dia === 3)) f = addDays(f, 1 - dia);
+      else if (movible && (dia === 4 || dia === 5)) f = addDays(f, 8 - dia);
+      out.set(f, nombre);
+    });
+    const p = pascua(y);
+    out.set(addDays(p, -2), 'Viernes Santo');
+    out.set(addDays(p, 60), 'Corpus Christi');
+    feriadosPorAnio.set(y, out);
+    return out;
+  }
+  function feriadoDe(s){ return feriadosDe(Number(s.slice(0, 4))).get(s) || null; }
+  function diaHabil(s){ const d = parseDate(s).getDay(); return d !== 0 && d !== 6 && !feriadoDe(s); }
+
+  // Plazos: los francos no cuentan el día de la notificación ni el del
+  // vencimiento (art. 1033 CPC) y se aumentan un día cada 30 km de
+  // distancia (y por la fracción mayor de 15 km).
+  const PLAZOS = [
+    { value:'', label:'Escribir la fecha' },
+    { value:'octava', label:'Octava franca', n:8, unidad:'francos', titulo:'Vence la octava franca' },
+    { value:'apelacion', label:'Apelación: un mes franco', n:1, unidad:'meses-francos', titulo:'Vence el plazo de apelación' },
+    { value:'francos', label:'Días francos', unidad:'francos' },
+    { value:'calendario', label:'Días calendario', unidad:'calendario' },
+    { value:'habiles', label:'Días hábiles', unidad:'habiles' },
+    { value:'meses', label:'Meses', unidad:'meses' }
+  ];
+  function diasPorDistancia(km){
+    const k = Math.max(0, Number(km) || 0);
+    return Math.floor(k / 30) + (k % 30 > 15 ? 1 : 0);
+  }
+  // Último día útil para actuar, con la explicación de cada paso.
+  function calcularPlazo(desde, tipo, cantidad, km){
+    const t = PLAZOS.find(x => x.value === tipo);
+    const n = t && t.n ? t.n : Math.floor(Number(cantidad) || 0);
+    if (!t || !t.unidad || !desde || !(n > 0)) return null;
+    const pasos = [];
+    let f;
+    if (t.unidad === 'habiles') {
+      f = desde;
+      for (let i = 0; i < n;) { f = addDays(f, 1); if (diaHabil(f)) i++; }
+      pasos.push(plural(n, 'día hábil', 'días hábiles') + ' sin contar sábados, domingos ni feriados.');
+    } else if (t.unidad === 'meses' || t.unidad === 'meses-francos') {
+      f = addMonths(desde, n);
+      if (t.unidad === 'meses-francos') { f = addDays(f, 1); pasos.push('Franco: no se cuentan el día de la notificación ni el del vencimiento.'); }
+    } else {
+      f = addDays(desde, n + (t.unidad === 'francos' ? 1 : 0));
+      if (t.unidad === 'francos') pasos.push('Franco: no se cuentan el día de la notificación ni el del vencimiento.');
+    }
+    const extra = t.unidad === 'francos' || t.unidad === 'meses-francos' ? diasPorDistancia(km) : 0;
+    if (extra) { f = addDays(f, extra); pasos.push('Distancia: ' + plural(extra, 'día más', 'días más') + '.'); }
+    const saltados = [];
+    while (!diaHabil(f)) { saltados.push(f); f = addDays(f, 1); }
+    if (saltados.length) {
+      const fers = saltados.map(feriadoDe).filter(Boolean);
+      const finde = saltados.some(d => !feriadoDe(d));
+      pasos.push('Vencía el ' + fmtDiaLargo(saltados[0]) + ' (' + (fers.length ? 'feriado: ' + listaY(fers) + (finde ? '; luego fin de semana' : '') : 'fin de semana') +
+        '): pasa al ' + fmtDiaLargo(f) + '.');
+    }
+    return { fecha: f, pasos, titulo: t.titulo || '' };
+  }
+
+  // Campos para calcular una fecha a partir de otra (etapas del caso y agenda).
+  function camposPlazo(conDesde){
+    return [
+      conDesde && { name:'plazoDesde', label:'Contado desde', type:'date' },
+      { name:'plazoTipo', label:'Calcular la fecha', type:'select', options: PLAZOS.map(p => ({ value:p.value, label:p.label })) },
+      { name:'plazoN', label:'Cantidad', type:'number', min:1, step:1 },
+      { name:'plazoKm', label:'Distancia (km)', type:'number', min:0, step:1 },
+      { name:'plazoRes', type:'html', full:true, html:'<div class="plazo-res" id="plazoRes" aria-live="polite" hidden></div>' }
+    ].filter(Boolean);
+  }
+  function quitarCamposPlazo(v){ ['plazoDesde', 'plazoTipo', 'plazoN', 'plazoKm', 'plazoRes'].forEach(k => delete v[k]); return v; }
+  // Recalcula la fecha y la pone en el campo "destino" (y la descripción, si está vacía).
+  function actualizarPlazo(root, desdeName, destinoName, tituloName){
+    const campo = (n) => root.querySelector('[name="' + n + '"]');
+    const fila = (n) => campo(n) && campo(n).closest('div');
+    const tipo = campo('plazoTipo').value;
+    const t = PLAZOS.find(x => x.value === tipo) || PLAZOS[0];
+    const nInput = campo('plazoN');
+    fila('plazoN').hidden = !t.unidad || !!t.n;
+    fila('plazoKm').hidden = !(t.unidad === 'francos' || t.unidad === 'meses-francos');
+    if (t.n) nInput.value = t.n;
+    const res = $('plazoRes');
+    const r = calcularPlazo(campo(desdeName).value, tipo, nInput.value, campo('plazoKm').value);
+    res.hidden = !t.unidad;
+    if (!t.unidad) return;
+    if (!r) { res.innerHTML = '<span class="muted">Indica la fecha de inicio y la cantidad.</span>'; return; }
+    campo(destinoName).value = r.fecha;
+    const tit = tituloName && campo(tituloName);
+    if (tit && (!tit.value || tit.dataset.auto === '1')) { tit.value = r.titulo; tit.dataset.auto = r.titulo ? '1' : ''; }
+    res.innerHTML = '<strong>Último día: ' + esc(fmtDiaLargo(r.fecha)) + ' de ' + r.fecha.slice(0, 4) + '</strong>' +
+      '<ul>' + ['Contado desde el ' + fmtDiaLargo(campo(desdeName).value) + '.'].concat(r.pasos).map(p => '<li>' + esc(p) + '</li>').join('') + '</ul>';
+  }
 
   // ---------- Agenda ----------
   const agendaMesLabel = $('agendaMesLabel');
@@ -4631,7 +5910,15 @@
       .map(c => ({ id: 'vence-' + c.id, auto:true, fecha: c.fechaFin, tipo:'vencimiento', titulo: 'Vence el contrato de ' + contractTitle(c), contratoId: c.id }));
     const aumentos = db.contratos.map(c => ({ c, a: proximoAumento(c) })).filter(x => x.a && x.a.periodo + '-01' >= desde && x.a.periodo + '-01' <= hasta)
       .map(({ c, a }) => ({ id: 'aumento-' + c.id, auto:true, fecha: a.periodo + '-01', tipo:'aumento', titulo: 'Aumento del alquiler de ' + contractTitle(c), contratoId: c.id }));
-    return guardados.concat(vencimientos, aumentos).sort((a, b) => (a.fecha + (a.hora || '')).localeCompare(b.fecha + (b.hora || '')));
+    const viajes = [];
+    db.casos.filter(k => casoAbierto(k) && procesoDe(k.tipo).guia).forEach(k => {
+      const quien = k.beneficiario || (clienteDe(k.clienteId) || {}).nombre || '';
+      if (k.fechaViaje && k.fechaViaje >= desde && k.fechaViaje <= hasta)
+        viajes.push({ id: 'viaje-' + k.id, auto:true, fecha: k.fechaViaje, tipo:'viaje', titulo: 'Viaje de ' + quien + (k.destino ? ' a ' + k.destino : ''), casoId: k.id });
+      if (k.pasaporteVence && k.pasaporteVence >= desde && k.pasaporteVence <= hasta)
+        viajes.push({ id: 'pasaporte-' + k.id, auto:true, fecha: k.pasaporteVence, tipo:'vencimiento', titulo: 'Vence el pasaporte de ' + quien, casoId: k.id });
+    });
+    return guardados.concat(vencimientos, aumentos, viajes).sort((a, b) => (a.fecha + (a.hora || '')).localeCompare(b.fecha + (b.hora || '')));
   }
   // Lo que requiere atención: lo atrasado sin hacer y lo de hoy.
   function pendientesHoy(){
@@ -4651,10 +5938,10 @@
         '<span class="ag-sub">' + (o.conFecha ? esc(fmtDate(ev.fecha)) + ' · ' : '') + (ev.hora ? esc(ev.hora) + ' · ' : '') + esc(tipoEventoLabel(ev.tipo)) +
         (atrasado ? ' · <b class="ag-tarde">' + esc(cuandoEs(ev.fecha)) + '</b>' : '') +
         (ev.lugar ? ' · ' + esc(ev.lugar) : '') + '</span>' +
-        (k && !o.sinCaso ? '<button type="button" class="link-btn ag-caso" data-act="ver-caso" data-id="' + esc(k.id) + '">Caso: ' + esc(casoTitulo(k)) + '</button>' : '') +
+        (k && !o.sinCaso && !ev.auto ? '<button type="button" class="link-btn ag-caso" data-act="ver-caso" data-id="' + esc(k.id) + '">Caso: ' + esc(casoTitulo(k)) + '</button>' : '') +
       '</div>' +
       (ev.auto
-        ? (ev.tipo === 'aumento'
+        ? (ev.casoId ? (o.sinCaso ? '' : '<button type="button" class="btn-panel" data-act="ver-caso" data-id="' + esc(ev.casoId) + '">Ver caso</button>') : ev.tipo === 'aumento'
           ? '<button type="button" class="btn-panel" data-act="aumento" data-id="' + esc(ev.contratoId) + '">Aplicar</button>'
           : '<button type="button" class="btn-panel" data-act="editar-contrato" data-id="' + esc(ev.contratoId) + '">Ver contrato</button>')
         : rowMenu([{ act:'editar-evento', id:ev.id, label:'Editar' }, { act:'borrar-evento', id:ev.id, label:'Eliminar', danger:true }])) +
@@ -4677,11 +5964,14 @@
     for (let d = inicio; d <= fin; d = addDays(d, 1)) {
       const lista = porDia.get(d) || [];
       const pend = lista.filter(it => !it.hecho);
+      const fer = feriadoDe(d);
       celdas += '<button type="button" class="ag-dia' + (monthOf(d) !== agendaMes ? ' fuera' : '') + (d === hoy ? ' hoy' : '') + (d === agendaDia ? ' elegido' : '') +
-        (pend.some(it => !it.auto && it.fecha < hoy) ? ' con-atraso' : '') + '" data-dia="' + d + '" title="' + esc(fmtDiaLargo(d) + (lista.length ? ': ' + plural(lista.length, 'evento', 'eventos') : '')) + '">' +
+        (fer ? ' feriado' : '') + (pend.some(it => !it.auto && it.fecha < hoy) ? ' con-atraso' : '') + '" data-dia="' + d + '" title="' +
+        esc(fmtDiaLargo(d) + (fer ? ' · Feriado: ' + fer : '') + (lista.length ? ': ' + plural(lista.length, 'evento', 'eventos') : '')) + '">' +
         '<span class="ag-num">' + parseDate(d).getDate() + '</span>' +
         '<span class="ag-puntos">' + lista.slice(0, 4).map(it => '<i class="ag-' + esc(it.tipo) + (it.hecho ? ' hecho' : '') + '"></i>').join('') + '</span>' +
-        (lista.length ? '<span class="ag-txt">' + esc(lista[0].titulo) + (lista.length > 1 ? ' +' + (lista.length - 1) : '') + '</span>' : '') +
+        (lista.length ? '<span class="ag-txt">' + esc(lista[0].titulo) + (lista.length > 1 ? ' +' + (lista.length - 1) : '') + '</span>'
+          : fer ? '<span class="ag-txt ag-fer">' + esc(fer) + '</span>' : '') +
       '</button>';
     }
     $('agendaCal').innerHTML = DIAS_SEMANA.map(dn => '<span class="ag-dn">' + dn + '</span>').join('') + celdas;
@@ -4690,7 +5980,9 @@
     const lista = $('agendaLista');
     if (agendaDia) {
       const delDia = itemsAgenda(agendaDia, agendaDia);
-      lista.innerHTML = '<div class="ag-head"><h3>' + esc(fmtDiaLargo(agendaDia).replace(/^./, ch => ch.toUpperCase())) + '</h3>' +
+      const fer = feriadoDe(agendaDia);
+      lista.innerHTML = '<div class="ag-head"><h3>' + esc(fmtDiaLargo(agendaDia).replace(/^./, ch => ch.toUpperCase())) +
+          (fer ? ' <span class="badge badge-vencido">Feriado: ' + esc(fer) + '</span>' : '') + '</h3>' +
           '<button type="button" class="link-btn" data-act="agenda-todo">Ver pendientes</button></div>' +
         (delDia.length ? '<div class="ag-list">' + delDia.map(ev => eventoItemHtml(ev)).join('') + '</div>' : '<div class="no-fields">Nada agendado este día.</div>') +
         '<button type="button" class="btn-panel ag-nuevo-dia" data-act="nuevo-evento-dia" data-id="' + agendaDia + '">+ Evento este día</button>';
@@ -4731,10 +6023,21 @@
         { name:'hora', label:'Hora', type:'time' },
         { name:'lugar', label:'Lugar', placeholder:'Tribunal, oficina...' },
         { name:'casoId', label:'Caso', type:'select', full:true, options:[{ value:'', label:'Ninguno' }].concat(casos.map(k => ({ value:k.id, label:casoTitulo(k) }))) },
-        { name:'notas', label:'Notas', type:'textarea', full:true }
+        { name:'notas', label:'Notas', type:'textarea', full:true },
+        { name:'_plazo', type:'heading', label:'Calcular un plazo', help:'Opcional.' },
+        ...camposPlazo(true)
       ],
-      values: current || Object.assign({ tipo:'audiencia', fecha: agendaDia || todayStr(), casoId:'' }, defaults),
+      values: current || Object.assign({ tipo:'audiencia', fecha: agendaDia || todayStr(), casoId:'', plazoDesde: todayStr() }, defaults),
+      afterRender: (root) => actualizarPlazo(root, 'plazoDesde', 'fecha', current ? null : 'titulo'),
+      onInput(root, name){
+        if (name === 'titulo') root.querySelector('[name="titulo"]').dataset.auto = '';
+        if (/^plazo/.test(name)) {
+          if (name === 'plazoTipo' && root.querySelector('[name="plazoTipo"]').value) root.querySelector('[name="tipo"]').value = 'plazo';
+          actualizarPlazo(root, 'plazoDesde', 'fecha', current ? null : 'titulo');
+        }
+      },
       async onSave(v){
+        quitarCamposPlazo(v);
         if (current) Object.assign(current, v);
         else db.eventos.push(Object.assign({ id: uid('evt'), creado: new Date().toISOString(), hecho:false }, v));
         const k = v.casoId && !current ? byId(db.casos, v.casoId) : null;
@@ -4926,6 +6229,136 @@
     }
   }
 
+  // ---------- Usuarios y permisos (Configuración) ----------
+  // Para un vendedor (todas las claves) o un administrador (las de sus
+  // empleados). Las claves y sus secciones viven en el servidor de
+  // licencias; cada persona ve los cambios la próxima vez que abre el programa.
+  const GRUPOS_SECCIONES = [
+    ['Gestión', ['resumen', 'propietarios', 'edificios', 'unidades', 'inquilinos', 'contratos', 'mantenimiento']],
+    ['Finanzas', ['cobros', 'gastos', 'liquidaciones', 'balance', 'reportes']],
+    ['Legal', ['clientes', 'casos', 'agenda']],
+    ['Documentos', ['redactor']],
+    ['Sistema', ['configuracion']]
+  ];
+  const TODAS_SECCIONES = GRUPOS_SECCIONES.flatMap(g => g[1]);
+  const NOMBRE_SECCION = (v) => v === 'redactor' ? 'Redactor' : VIEW_TITLES[v];
+  const ERRORES_LICENCIA = { 'sin-conexion':'No hay conexión con el servidor de licencias.', forbidden:'Esta licencia no puede administrar claves.',
+    limit_reached:'Ya creaste todos los usuarios que permite tu licencia.', bad_request:'El servidor no entendió la solicitud.' };
+  let usuariosCfg = { datos:null, cargando:false, error:'' };
+
+  async function cargarUsuarios(){
+    if (!window.rcLicenciaAdmin || !permisos.rol) return;
+    usuariosCfg.cargando = true;
+    renderUsuariosCfg();
+    const r = await window.rcLicenciaAdmin.llamar('admin-listar');
+    usuariosCfg = { datos: r && r.ok ? r : null, cargando:false, error: r && r.ok ? '' : (ERRORES_LICENCIA[r && r.reason] || 'No se pudo cargar la lista (' + ((r && r.reason) || 'sin respuesta') + ').') };
+    renderUsuariosCfg();
+  }
+
+  function seccionesTexto(m){
+    if (!m) return 'Todas las secciones';
+    if (TODAS_SECCIONES.every(v => m.includes(v))) return 'Todas las secciones';
+    return plural(m.length, 'sección', 'secciones') + ': ' + m.map(NOMBRE_SECCION).join(', ');
+  }
+
+  // cargar: true al entrar en Configuración (pide la lista si aún no está).
+  function renderUsuariosCfg(cargar){
+    const sec = $('cfgUsuarios');
+    if (!sec) return;
+    sec.hidden = !permisos.rol;
+    if (!permisos.rol) return;
+    if (cargar && !usuariosCfg.datos && !usuariosCfg.cargando && !usuariosCfg.error) { cargarUsuarios(); return; }
+    const d = usuariosCfg.datos;
+    const vendedor = permisos.rol === 'vendedor';
+    const propios = d ? d.usuarios.filter(u => vendedor || u.owner === window.rcLicenciaAdmin.clave()) : [];
+    $('cfgUsuariosDesc').textContent = vendedor
+      ? 'Crea las claves de tus clientes y elige qué secciones ve cada una. Un administrador puede crear las de sus empleados, dentro de lo que le diste.'
+      : 'Crea las claves de tus empleados y elige qué secciones ve cada uno.' + (d ? ' Usuarios: ' + propios.length + ' de ' + d.maxUsuarios + '.' : '');
+    $('cfgUsuariosNuevo').disabled = !d || (!vendedor && propios.length >= d.maxUsuarios);
+    const lista = $('cfgUsuariosLista');
+    if (usuariosCfg.cargando) { lista.innerHTML = '<div class="no-fields">Cargando...</div>'; return; }
+    if (usuariosCfg.error) { lista.innerHTML = '<div class="no-fields">' + esc(usuariosCfg.error) + ' <button type="button" class="link-btn" data-act="usr-recargar">Reintentar</button></div>'; return; }
+    if (!d) return;
+    const nombreDe = (clave) => (d.usuarios.find(u => u.clave === clave) || {}).nombre || clave;
+    lista.innerHTML = propios.length
+      ? '<table class="data-table compact usr-tabla"><thead><tr><th>Usuario</th><th>Secciones</th><th>Estado</th><th></th></tr></thead><tbody>' +
+        propios.map(u => '<tr' + (u.suspendida ? ' class="usr-suspendida"' : '') + '><td><span class="cell-main">' + esc(u.nombre || '(sin nombre)') + '</span>' +
+            '<span class="cell-sub"><code class="usr-clave">' + esc(u.clave) + '</code> <button type="button" class="link-btn" data-act="usr-copiar" data-id="' + esc(u.clave) + '">Copiar</button></span>' +
+            (u.rol === 'admin' ? '<span class="cell-sub">' + badge('proximo', 'Administrador') + ' ' + u.usuarios + ' de ' + u.maxUsuarios + ' usuarios</span>' : '') +
+            (vendedor && u.owner ? '<span class="cell-sub">Empleado de ' + esc(nombreDe(u.owner)) + '</span>' : '') + '</td>' +
+          '<td class="usr-secciones">' + esc(seccionesTexto(u.modulos)) + '</td>' +
+          '<td>' + (u.suspendida ? badge('vencido', 'Suspendida') : u.activada ? badge('vigente', 'Activada') + '<span class="cell-sub">' + esc(fmtDate((u.activadaEl || '').slice(0, 10))) + '</span>' : badge('finalizado', 'Sin activar')) + '</td>' +
+          '<td><div class="row-actions"><button type="button" class="btn-panel" data-act="usr-editar" data-id="' + esc(u.clave) + '">Permisos</button>' +
+            rowMenu([u.activada && { act:'usr-liberar', id:u.clave, label:'Liberar equipo' }, { act:'usr-suspender', id:u.clave, label: u.suspendida ? 'Reactivar' : 'Suspender', danger: !u.suspendida }].filter(Boolean)) +
+          '</div></td></tr>').join('') + '</tbody></table>'
+      : emptyState('Sin usuarios', vendedor ? 'Crea la clave de tu primer cliente.' : 'Crea la clave de tu primer empleado.');
+  }
+
+  function openUsuarioForm(clave){
+    const d = usuariosCfg.datos;
+    if (!d) return;
+    const u = clave ? d.usuarios.find(x => x.clave === clave) : null;
+    const vendedor = permisos.rol === 'vendedor';
+    // Un administrador solo reparte las secciones que él tiene.
+    const disponibles = d.modulos || TODAS_SECCIONES;
+    const actuales = u ? (u.modulos || disponibles) : disponibles;
+    const grupos = GRUPOS_SECCIONES.map(([g, vs]) => [g, vs.filter(v => disponibles.includes(v))]).filter(([, vs]) => vs.length);
+    const values = { nombre: u ? u.nombre : '', rol: u ? u.rol : '', maxUsuarios: u && u.maxUsuarios != null ? u.maxUsuarios : 5 };
+    grupos.forEach(([g, vs]) => { values['sec_' + g] = vs.filter(v => actuales.includes(v)); });
+    openForm({
+      title: u ? 'Permisos de ' + (u.nombre || u.clave) : 'Nuevo usuario',
+      subtitle: u ? u.clave : 'Se crea una clave nueva para activar el programa en otra computadora.',
+      fields: [
+        { name:'nombre', label:'Nombre', placeholder: vendedor ? 'Cliente o despacho' : 'Empleado y puesto', required:true, full:true },
+        vendedor && { name:'rol', label:'Tipo', type:'select', options:[{ value:'', label:'Usuario' }, { value:'admin', label:'Administrador (crea los usuarios de su despacho)' }] },
+        vendedor && { name:'maxUsuarios', label:'Usuarios que puede crear', type:'number', min:0, max:500, step:1 },
+        { name:'_secciones', type:'heading', label:'Secciones que puede ver' },
+        ...grupos.map(([g, vs]) => ({ name:'sec_' + g, label:g, type:'checks', full:true, options: vs.map(v => ({ value:v, label:NOMBRE_SECCION(v) })) }))
+      ].filter(Boolean),
+      values,
+      afterRender: (root) => { const mx = root.querySelector('[name="maxUsuarios"]'); if (mx) mx.closest('div').hidden = values.rol !== 'admin'; },
+      onInput(root, name){ if (name === 'rol') root.querySelector('[name="maxUsuarios"]').closest('div').hidden = root.querySelector('[name="rol"]').value !== 'admin'; },
+      async onSave(v){
+        const modulos = grupos.flatMap(([g]) => v['sec_' + g] || []);
+        if (!modulos.length) return 'Marca al menos una sección.';
+        const datos = { nombre: v.nombre, modulos: vendedor && TODAS_SECCIONES.every(x => modulos.includes(x)) ? null : modulos };
+        if (vendedor) Object.assign(datos, { rol: v.rol, maxUsuarios: v.maxUsuarios || 0 });
+        const r = await window.rcLicenciaAdmin.llamar(u ? 'admin-guardar' : 'admin-crear', u ? Object.assign({ clave: u.clave }, datos) : datos);
+        if (!r || !r.ok) return ERRORES_LICENCIA[r && r.reason] || 'No se pudo guardar (' + ((r && r.reason) || 'sin respuesta') + ').';
+        await cargarUsuarios();
+        if (!u) {
+          try { await navigator.clipboard.writeText(r.usuario.clave); } catch (err) { /* se puede copiar desde la lista */ }
+          ui.showNotice('Clave de ' + r.usuario.nombre + ': ' + r.usuario.clave + ' (copiada). Al activarla en su computadora verá solo las secciones marcadas.', 'Usuario creado');
+        } else {
+          mostrarGuardado('Permisos guardados. Se aplican la próxima vez que abra el programa.');
+        }
+        return true;
+      }
+    });
+  }
+
+  async function accionUsuario(accion, clave, datos){
+    const r = await window.rcLicenciaAdmin.llamar(accion, Object.assign({ clave }, datos));
+    if (!r || !r.ok) { await ui.showNotice(ERRORES_LICENCIA[r && r.reason] || 'No se pudo completar (' + ((r && r.reason) || 'sin respuesta') + ').', 'Usuarios y permisos'); return; }
+    await cargarUsuarios();
+  }
+
+  bindActions($('cfgUsuarios'), {
+    'usr-nuevo': () => openUsuarioForm(null),
+    'usr-recargar': () => { usuariosCfg.error = ''; cargarUsuarios(); },
+    'usr-editar': (clave) => openUsuarioForm(clave),
+    'usr-copiar': async (clave) => { try { await navigator.clipboard.writeText(clave); mostrarGuardado('Clave copiada'); } catch (err) { /* sin portapapeles */ } },
+    'usr-liberar': async (clave) => {
+      if (await ui.showConfirmDialog('La clave ' + clave + ' dejará de estar ligada a su computadora y se podrá activar en otra. ¿Continuar?', 'Liberar equipo')) accionUsuario('admin-liberar', clave);
+    },
+    'usr-suspender': async (clave) => {
+      const u = usuariosCfg.datos && usuariosCfg.datos.usuarios.find(x => x.clave === clave);
+      if (!u) return;
+      if (!u.suspendida && !(await ui.showConfirmDialog('"' + (u.nombre || clave) + '" no podrá abrir el programa' + (u.rol === 'admin' ? ', ni sus empleados,' : '') + ' hasta que lo reactives. ¿Suspender?', 'Suspender'))) return;
+      accionUsuario('admin-guardar', clave, { suspendida: !u.suspendida });
+    }
+  });
+
   // ---------- Respaldo automático (estado en el menú) ----------
   const backupBtn = $('backupStatus');
   async function refreshBackupStatus(){
@@ -4968,6 +6401,8 @@
     if (f.type === 'heading') {
       return '<div class="full form-heading">' + esc(f.label) + (f.help ? '<span>' + esc(f.help) + '</span>' : '') + '</div>';
     }
+    // Contenido fijo (HTML ya seguro) que no es un campo.
+    if (f.type === 'html') return '<div class="' + (f.full ? 'full' : '') + '">' + f.html + '</div>';
     // Varias casillas (valor: lista de valores marcados).
     if (f.type === 'checks') {
       const marcados = new Set(Array.isArray(value) ? value : []);
@@ -5146,6 +6581,7 @@
     const out = [];
     db.inquilinos.forEach(t => { if (claveDocumento(t.documento) === clave) out.push({ tipo:'inquilino', id:t.id, datos:t, etiqueta:'inquilino' }); });
     db.propietarios.forEach(p => { if (claveDocumento(p.documento) === clave) out.push({ tipo:'propietario', id:p.id, datos:p, etiqueta:'propietario' }); });
+    (db.clientes || []).forEach(x => { if (claveDocumento(x.documento) === clave) out.push({ tipo:'cliente', id:x.id, datos:x, etiqueta:'cliente' }); });
     db.contratos.forEach(c => {
       if (c.fiadorNombre && claveDocumento(c.fiadorDocumento) === clave) {
         out.push({ tipo:'fiador', id:c.id, etiqueta:'fiador (' + contractTitle(c) + ')',
@@ -5283,7 +6719,7 @@
     const cfg = formConfig;
     const values = {};
     for (const f of cfg.fields) {
-      if (f.type === 'heading') continue;
+      if (f.type === 'heading' || f.type === 'html') continue;
       if (f.type === 'checks') {
         values[f.name] = [...formFields.querySelectorAll('[name="' + f.name + '"]:checked')].map(x => x.value);
         continue;
@@ -5421,6 +6857,13 @@
     'exp-borrar': borrarArchivoExpediente,
     'exportar-excel': exportarExcel,
     'nuevo-caso': () => openCasoForm(),
+    'nuevo-cliente': () => openClienteForm(),
+    'editar-cliente': (id) => openClienteForm(id),
+    'borrar-cliente': deleteCliente,
+    'caso-cliente': (id) => openCasoForm(null, { clienteId: id }),
+    'casos-cliente': (id) => { const x = byId(db.clientes, id); searchCasos.value = x ? x.nombre : ''; filterCasosEstado.value = ''; showView('casos'); },
+    'adjuntar-cliente': adjuntarCliente,
+    'carpeta-cliente': (id) => { const x = byId(db.clientes, id); if (x && x.expedienteCarpeta) window.rcExpediente.open(x.expedienteCarpeta); },
     'aumento': openAumentoForm,
     'acta': (id) => { const [cid, tipo] = id.split('|'); openActa(cid, tipo); },
     'nueva-reparacion': () => openReparacionForm(),
@@ -5477,6 +6920,7 @@
     db = normalizeDb(data);
     migrateDb();
     linkedContractId = null;
+    linkedCasoId = null;
     if (!(await persist())) { db = previous; return; }
     renderActive();
     await ui.showNotice('Respaldo importado correctamente.', 'Listo');
@@ -5488,7 +6932,7 @@
     let start = 'resumen';
     try { start = localStorage.getItem(VIEW_KEY) || 'resumen'; } catch (err) { /* no crítico */ }
     aplicarPapelRedactor();
-    aplicarPlan(planLicencia);
+    aplicarPlan(window.rcPermisos || window.rcPlan);
     showView(start);
     refreshBackupStatus();
     avisarAgenda();
