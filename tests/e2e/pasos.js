@@ -1793,6 +1793,9 @@
   check('servidor sin firma (Worker sin actualizar): no abre', !gateLic.classList.contains('gate-hidden'));
   await activarLic('CLAVE-RED', { ok:false, reason:'update_required' });
   check('licencia que pide actualizar el programa', estadoLic().includes('última versión'));
+  check('y conserva la clave para después de actualizar', localStorage.getItem('rc_license_key') === 'CLAVE-RED');
+  await activarLic('CLAVE-RED', { ok:false, reason:'disabled' });
+  check('licencia suspendida: lo dice y conserva la clave', estadoLic().includes('suspendida') && localStorage.getItem('rc_license_key') === 'CLAVE-RED');
 
   // Sin internet: vale el último token firmado de las últimas 12 horas
   await activarLic('CLAVE-RED', { ok:true, token: window.__TOKENS.redactor });
@@ -1865,6 +1868,13 @@
   document.querySelector('#cfgUsuariosLista [data-act="usr-suspender"][data-id="RH-AAAA-BBBB-CCCC"]').click(); await wait(200);
   await okNotice(); await wait(400);
   check('suspender a un empleado', llamadasAdmin.some(b => b.accion === 'admin-guardar' && b.suspendida === true) && $('#cfgUsuariosLista').textContent.includes('Suspendida'));
+  // El programa se abre con Configuración como última vista: la lista se pide sola.
+  const listadasAntes = llamadasAdmin.filter(b => b.accion === 'admin-listar').length;
+  await activarLic('CLAVE-ADM', { ok:true, token: window.__TOKENS.admin }); await wait(300);
+  check('verificar la licencia con Configuración abierta carga las claves', document.body.dataset.activeView === 'configuracion' &&
+    llamadasAdmin.filter(b => b.accion === 'admin-listar').length === listadasAntes + 1 && $('#cfgUsuariosLista').textContent.includes('Recepción'));
+  check('suspender y reactivar a la vista en cada clave', !!document.querySelector('#cfgUsuariosLista .row-actions > [data-act="usr-suspender"]') &&
+    document.querySelector('#cfgUsuariosLista [data-act="usr-suspender"][data-id="RH-AAAA-BBBB-CCCC"]').textContent === 'Reactivar');
   await activarLic('CLAVE-COMP', { ok:true, plan:'completo', token: window.__TOKENS.completo });
   check('al volver a la licencia completa, todo de nuevo y sin panel de usuarios', navVisibles().length === 17 && $('#cfgUsuarios').hidden);
   window.fetch = fetchReal;

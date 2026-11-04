@@ -6261,13 +6261,14 @@
     return plural(m.length, 'sección', 'secciones') + ': ' + m.map(NOMBRE_SECCION).join(', ');
   }
 
-  // cargar: true al entrar en Configuración (pide la lista si aún no está).
+  // cargar: true al entrar en Configuración. La lista se pide también si la
+  // licencia se verifica con Configuración ya abierta (la última vista usada).
   function renderUsuariosCfg(cargar){
     const sec = $('cfgUsuarios');
     if (!sec) return;
     sec.hidden = !permisos.rol;
     if (!permisos.rol) return;
-    if (cargar && !usuariosCfg.datos && !usuariosCfg.cargando && !usuariosCfg.error) { cargarUsuarios(); return; }
+    if ((cargar || activeView === 'configuracion') && !usuariosCfg.datos && !usuariosCfg.cargando && !usuariosCfg.error) { cargarUsuarios(); return; }
     const d = usuariosCfg.datos;
     const vendedor = permisos.rol === 'vendedor';
     const propios = d ? d.usuarios.filter(u => vendedor || u.owner === window.rcLicenciaAdmin.clave()) : [];
@@ -6276,9 +6277,8 @@
       : 'Crea las claves de tus empleados y elige qué secciones ve cada uno.' + (d ? ' Usuarios: ' + propios.length + ' de ' + d.maxUsuarios + '.' : '');
     $('cfgUsuariosNuevo').disabled = !d || (!vendedor && propios.length >= d.maxUsuarios);
     const lista = $('cfgUsuariosLista');
-    if (usuariosCfg.cargando) { lista.innerHTML = '<div class="no-fields">Cargando...</div>'; return; }
     if (usuariosCfg.error) { lista.innerHTML = '<div class="no-fields">' + esc(usuariosCfg.error) + ' <button type="button" class="link-btn" data-act="usr-recargar">Reintentar</button></div>'; return; }
-    if (!d) return;
+    if (usuariosCfg.cargando || !d) { lista.innerHTML = '<div class="no-fields">Cargando...</div>'; return; }
     const nombreDe = (clave) => (d.usuarios.find(u => u.clave === clave) || {}).nombre || clave;
     lista.innerHTML = propios.length
       ? '<table class="data-table compact usr-tabla"><thead><tr><th>Usuario</th><th>Secciones</th><th>Estado</th><th></th></tr></thead><tbody>' +
@@ -6289,7 +6289,8 @@
           '<td class="usr-secciones">' + esc(seccionesTexto(u.modulos)) + '</td>' +
           '<td>' + (u.suspendida ? badge('vencido', 'Suspendida') : u.activada ? badge('vigente', 'Activada') + '<span class="cell-sub">' + esc(fmtDate((u.activadaEl || '').slice(0, 10))) + '</span>' : badge('finalizado', 'Sin activar')) + '</td>' +
           '<td><div class="row-actions"><button type="button" class="btn-panel" data-act="usr-editar" data-id="' + esc(u.clave) + '">Permisos</button>' +
-            rowMenu([u.activada && { act:'usr-liberar', id:u.clave, label:'Liberar equipo' }, { act:'usr-suspender', id:u.clave, label: u.suspendida ? 'Reactivar' : 'Suspender', danger: !u.suspendida }].filter(Boolean)) +
+            '<button type="button" class="' + (u.suspendida ? 'btn-brass' : 'btn-wine') + '" data-act="usr-suspender" data-id="' + esc(u.clave) + '">' + (u.suspendida ? 'Reactivar' : 'Suspender') + '</button>' +
+            (u.activada ? rowMenu([{ act:'usr-liberar', id:u.clave, label:'Liberar equipo' }]) : '') +
           '</div></td></tr>').join('') + '</tbody></table>'
       : emptyState('Sin usuarios', vendedor ? 'Crea la clave de tu primer cliente.' : 'Crea la clave de tu primer empleado.');
   }

@@ -1223,6 +1223,9 @@
         return;
       }
       showStatus(msg, 'err');
+      // Si hay que actualizar o la licencia está suspendida, la clave sigue
+      // siendo suya: se conserva para que no tenga que volver a escribirla.
+      if (result.reason === 'update_required' || result.reason === 'disabled') return;
       localStorage.removeItem('rc_license_key');
       localStorage.removeItem('rc_license_token');
     } finally {
