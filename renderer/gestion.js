@@ -1862,11 +1862,10 @@
       partes.push({ p: q.p, monto: parte });
       resto = round2(resto - parte);
     }
-    // Un solo recibo para todo lo aplicado.
-    const numero = siguienteNumeroRecibo();
-    const grupo = partes.length > 1 ? uid('grp') : null;
+    // Un recibo por cada mes al que se aplica.
+    const primero = siguienteNumeroRecibo();
     const creado = new Date().toISOString();
-    partes.forEach(x => db.pagos.push({ id: uid('pag'), numero, creado, grupo, contratoId: c.id, periodo: x.p, fecha, monto: x.monto, moneda: c.moneda, metodo, referencia }));
+    partes.forEach((x, i) => db.pagos.push({ id: uid('pag'), numero: primero + i, creado, grupo: null, contratoId: c.id, periodo: x.p, fecha, monto: x.monto, moneda: c.moneda, metodo, referencia }));
     return round2(monto - resto);
   }
 
@@ -2652,7 +2651,7 @@
             '<button type="button" class="btn-panel" data-act="recibo" data-id="' + esc(pg.id) + '">Recibo</button>' +
             '<button type="button" class="btn-panel" data-act="editar-pago" data-id="' + esc(pg.id) + '">Editar</button>' +
             '<button type="button" class="btn-wine" data-act="borrar-pago" data-id="' + esc(pg.id) + '">Eliminar</button>' +
-            rowMenu([{ act:'recibo-pdf', id:pg.id, label:'Guardar recibo en PDF' }]) +
+            rowMenu([{ act:'recibo-pdf', id:pg.id, label:'Guardar recibo en PDF' }].concat(partes.length > 1 ? [{ act:'separar-pago', id:pg.id, label:'Separar en un recibo por mes' }] : [])) +
           '</div></td></tr>';
       }).join('') + '</tbody></table>';
   }
@@ -2811,7 +2810,7 @@
     };
     openForm({
       title: current ? 'Editar pago' : 'Registrar pago',
-      subtitle: current ? 'Recibo No. ' + String(current.numero || '').padStart(5, '0') : 'Si recibes varios meses juntos, escribe el total: se reparte entre las cuotas pendientes en orden y sale un solo recibo.',
+      subtitle: current ? 'Recibo No. ' + String(current.numero || '').padStart(5, '0') : 'Si recibes varios meses juntos, escribe el total: se reparte entre las cuotas pendientes en orden y sale un recibo por cada mes.',
       fields: pagoFields(!current),
       values,
       afterRender(form){
@@ -2869,17 +2868,22 @@
             ultimo.monto = round2(ultimo.monto + r.sobrante);
           }
         }
-        const numero = siguienteNumeroRecibo();
-        const grupo = partes.length > 1 ? uid('grp') : null;
+        // Cada mes es un pago independiente con su propio número de recibo.
+        const primero = siguienteNumeroRecibo();
         const creado = new Date().toISOString();
         // La retención se reparte entre los meses en proporción a lo aplicado.
         let retenido = 0;
         partes.forEach((x, i) => {
           const ret = !retencion ? null : i === partes.length - 1 ? round2(retencion - retenido) : round2(retencion * x.monto / values.monto);
           retenido = round2(retenido + (ret || 0));
-          db.pagos.push(Object.assign({ id: uid('pag'), numero, creado }, values, { periodo: x.p, monto: x.monto, retencion: ret, grupo }));
+          db.pagos.push(Object.assign({ id: uid('pag'), creado }, values, { numero: primero + i, periodo: x.p, monto: x.monto, retencion: ret, grupo: null }));
         });
-        return persist();
+        const ok = await persist();
+        if (ok && partes.length > 1) {
+          setTimeout(() => ui.showNotice('Se registraron ' + plural(partes.length, 'pago', 'pagos') + ', uno por mes (' + listaMeses(partes.map(x => ({ periodo: x.p }))) + '), con los recibos No. ' +
+            String(primero).padStart(5, '0') + ' al ' + String(primero + partes.length - 1).padStart(5, '0') + '.', 'Pago registrado'), 0);
+        }
+        return ok;
       }
     });
   }
@@ -2920,6 +2924,27 @@
     if (!ok) return;
     const ids = new Set(partes.map(x => x.id));
     db.pagos = db.pagos.filter(x => !ids.has(x.id));
+    await persist();
+    renderActive();
+  }
+
+  // Convierte un pago antiguo de varios meses (un solo recibo) en un pago por
+  // mes: el primer mes conserva el número de recibo original y los demás
+  // reciben números nuevos.
+  async function separarPago(id){
+    const pg = byId(db.pagos, id);
+    if (!pg || !pg.grupo) return;
+    const partes = partesDePago(pg);
+    if (partes.length < 2) return;
+    const original = String(pg.numero || '').padStart(5, '0');
+    const ok = await ui.showConfirmDialog('El recibo No. ' + original + ' cubre ' + plural(partes.length, 'mes', 'meses') + ' (' + listaMeses(partes) + '). ' +
+      '¿Separarlo en un recibo por mes? ' + fmtPeriodo(partes[0].periodo) + ' conservará el No. ' + original + ' y los demás meses recibirán números nuevos.', 'Separar recibo');
+    if (!ok) return;
+    let siguiente = siguienteNumeroRecibo();
+    partes.forEach((x, i) => {
+      x.grupo = null;
+      if (i > 0) x.numero = siguiente++;
+    });
     await persist();
     renderActive();
   }
@@ -6813,6 +6838,7 @@
     'recibo-pdf': (id) => printRecibo(id, true),
     'editar-pago': (id) => openPagoForm(id),
     'borrar-pago': deletePago,
+    'separar-pago': separarPago,
     'nuevo-gasto': () => openGastoForm(),
     'editar-gasto': (id) => openGastoForm(id),
     'duplicar-gasto': (id) => {
