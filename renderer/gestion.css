@@ -560,6 +560,13 @@ html[data-theme="light"] .modal input[type="date"], html[data-theme="light"] .mo
 .detail-grid .full{grid-column:1 / -1;}
 .detail-section-title{margin:0 0 10px; font-size:.9rem; font-weight:700; color:var(--text);}
 .detail-table{border:1px solid var(--border); border-radius:10px; overflow-x:auto;}
+.facturas-contrato{margin:0 0 12px;}
+.facturas-contrato > summary{
+  display:flex; align-items:center; gap:4px 12px; flex-wrap:wrap;
+  padding:8px 4px; cursor:pointer; list-style-position:inside;
+}
+.facturas-contrato > summary .cell-sub{flex:1; min-width:180px;}
+.facturas-contrato > summary button{padding:5px 10px; font-size:.76rem;}
 
 /* ---------- Elegir modelo ---------- */
 .pick-list{display:flex; flex-direction:column; gap:8px;}

@@ -1,6 +1,6 @@
 {
   "name": "redactor-contratos",
-  "version": "1.0.19",
+  "version": "1.0.20",
   "description": "Gestión de alquileres y redactor de contratos (Electron)",
   "main": "main.js",
   "author": "",

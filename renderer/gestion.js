@@ -845,7 +845,7 @@
     else if (kind === 'unidad') openUnidadForm(null, { edificioId: $('filterUnidadesEdificio').value || '' });
     else if (kind === 'inquilino') openInquilinoForm();
     else if (kind === 'contrato') openContratoForm();
-    else if (kind === 'pago') openPagoForm(null, { periodo: cobrosMes.value });
+    else if (kind === 'pago') openPagoForm(null, { periodo: cobrosMes.value ? periodoQueSeCobraEn(cobrosMes.value) : null });
     else if (kind === 'gasto') openGastoForm(null, { edificioId: gastosEdificio.value || '' });
     else if (kind === 'propietario') openPropietarioForm();
     else if (kind === 'caso') openCasoForm();
@@ -859,6 +859,8 @@
     container.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-act]');
       if (!btn || !container.contains(btn)) return;
+      // Un botón dentro de <summary> no debe abrir/cerrar el bloque.
+      if (btn.closest('summary')) e.preventDefault();
       const handler = handlers[btn.dataset.act];
       if (handler) handler(btn.dataset.id, btn);
     });
@@ -888,7 +890,8 @@
     const inquilinosActivos = new Set(activos.map(c => c.inquilinoId)).size;
 
     const mes = monthOf(todayStr());
-    const cuotasMes = db.contratos.filter(c => contractCoversPeriod(c, mes)).map(c => cuota(c, mes));
+    const perMes = periodoQueSeCobraEn(mes);
+    const cuotasMes = db.contratos.filter(c => contractCoversPeriod(c, perMes)).map(c => cuota(c, perMes));
     const pagadas = cuotasMes.filter(q => q.key === 'pagado').length;
     const deudores = db.contratos.map(c => ({ c, d: deudaDe(c) })).filter(x => x.d.monto > 0);
 
@@ -1008,10 +1011,10 @@
     const d = deudaDe(c);
     if (d.monto > 0) return { key:'atrasado', corto:'Debe ' + compactNumber(d.monto),
       largo:'Debe ' + fmtMoney(d.monto, c.moneda) + ' (' + plural(d.meses, 'cuota atrasada', 'cuotas atrasadas') + ')', deuda:d };
-    const mes = monthOf(todayStr());
-    const q = contractCoversPeriod(c, mes) ? cuota(c, mes) : null;
+    const per = periodoQueSeCobraEn(monthOf(todayStr()));
+    const q = contractCoversPeriod(c, per) ? cuota(c, per) : null;
     if (q && q.saldo > 0) return { key:'pendiente', corto:'Paga el ' + Number(q.vence.slice(8)),
-      largo:'Cuota de ' + MESES[Number(mes.slice(5)) - 1] + ' pendiente (' + fmtMoney(q.saldo, c.moneda) + ', vence el ' + fmtDate(q.vence) + ')' };
+      largo:'Cuota de ' + MESES[Number(per.slice(5)) - 1] + ' pendiente (' + fmtMoney(q.saldo, c.moneda) + ', vence el ' + fmtDate(q.vence) + ')' };
     return { key:'al-dia', corto:'Al día', largo:'Al día' };
   }
 
@@ -1074,7 +1077,8 @@
       // Cobros del mes y deuda vencida de los contratos activos del edificio.
       const mes = monthOf(todayStr());
       const activos = unidades.map(u => activeContractOfUnit(u.id)).filter(Boolean);
-      const cuotasMes = activos.filter(c => contractCoversPeriod(c, mes)).map(c => cuota(c, mes));
+      const perMes = periodoQueSeCobraEn(mes);
+      const cuotasMes = activos.filter(c => contractCoversPeriod(c, perMes)).map(c => cuota(c, perMes));
       const esperado = sumByMoneda(cuotasMes, q => q.total, q => q.c.moneda);
       const cobrado = sumByMoneda(cuotasMes, q => Math.min(q.pagado, q.total), q => q.c.moneda);
       const deuda = sumByMoneda(activos, c => deudaDe(c).monto, c => c.moneda);
@@ -1469,6 +1473,11 @@
       (contratos.length
         ? '<div class="detail-table">' + contractsTable(contratos, false) + '</div>'
         : emptyState('Sin contratos', 'Este inquilino todavía no tiene contratos.')) +
+      (contratos.some(c => facturasDe(c).length)
+        ? '<h4 class="detail-section-title" style="margin-top:20px;">Facturas</h4>' +
+          '<div class="mgmt-note" style="margin:-4px 2px 10px;">Una por cada mes del contrato. Se pagan a mes vencido: la de cada mes vence en el mes siguiente, el día de pago.</div>' +
+          contratos.slice().sort((a, b) => (isActive(b) - isActive(a)) || (b.fechaInicio || '').localeCompare(a.fechaInicio || '')).map(facturasContratoHtml).join('')
+        : '') +
       (contratos.length
         ? '<h4 class="detail-section-title" style="margin-top:20px;">Pagos</h4>' +
           (pagos.length ? '<div class="detail-table">' + pagosTable(pagos, false) + '</div>' : emptyState('Sin pagos', 'Todavía no hay pagos registrados para este inquilino.'))
@@ -2475,10 +2484,27 @@
     return MESES[m - 1] + ' ' + y;
   }
 
-  // Último mes en que el contrato genera cuota.
+  // Cada cuota (factura) cubre un mes del contrato contado desde el día en
+  // que empezó: un contrato del 30 de noviembre tiene la cuota "noviembre"
+  // del 30 nov al 29 dic. La cuota se nombra por el mes en que empieza.
+  function inicioDePeriodo(c, p){
+    const [y, m] = p.split('-').map(Number);
+    const dia = Math.min(Number(String(c.fechaInicio || '').slice(8, 10)) || 1, new Date(y, m, 0).getDate());
+    return p + '-' + String(dia).padStart(2, '0');
+  }
+  function finDePeriodo(c, p){ return addDays(inicioDePeriodo(c, addMonthsP(p, 1)), -1); }
+
+  // Último mes en que el contrato genera cuota: el último que empieza antes
+  // del fin del contrato (o de su finalización anticipada).
   function lastPeriodOf(c){
-    let end = monthOf(c.fechaFin);
-    if (!isActive(c) && c.fechaFinalizacion && monthOf(c.fechaFinalizacion) < end) end = monthOf(c.fechaFinalizacion);
+    let fin = c.fechaFin;
+    if (!isActive(c) && c.fechaFinalizacion && c.fechaFinalizacion < fin) fin = c.fechaFinalizacion;
+    let end = monthOf(fin);
+    // Antes se contaba también el mes en que termina el contrato aunque no
+    // llegara a empezar (13 cuotas en un año); si ese mes ya tiene pagos
+    // registrados, se conserva para no dejarlos fuera del contrato.
+    if (end > monthOf(c.fechaInicio) && inicioDePeriodo(c, end) > fin &&
+        !db.pagos.some(pg => pg.contratoId === c.id && pg.periodo === end)) end = addMonthsP(end, -1);
     return end;
   }
   function contractCoversPeriod(c, p){
@@ -2492,11 +2518,21 @@
     for (let p = monthOf(c.fechaInicio); p <= end && out.length < 600; p = addMonthsP(p, 1)) out.push(p);
     return out;
   }
+  // Pospago (mes vencido): la cuota de un mes se paga en el mes siguiente,
+  // el día de pago del contrato. La de noviembre vence en diciembre.
   function dueDateOf(c, p){
-    const [y, m] = p.split('-').map(Number);
+    const pago = addMonthsP(p, 1);
+    const [y, m] = pago.split('-').map(Number);
     const lastDay = new Date(y, m, 0).getDate();
     const day = Math.min(Math.max(Number(c.diaPago) || 1, 1), lastDay);
-    return p + '-' + String(day).padStart(2, '0');
+    return pago + '-' + String(day).padStart(2, '0');
+  }
+  // Mes cuyas cuotas se cobran en el mes "mes" (el anterior, por ser pospago).
+  function periodoQueSeCobraEn(mes){ return addMonthsP(mes, -1); }
+  // Primera cuota del contrato con saldo (la más atrasada); si todo está
+  // pagado, la siguiente futura (pago adelantado).
+  function proximaCuotaPendiente(c){
+    return periodsUntil(c, lastPeriodOf(c)).find(p => cuota(c, p).saldo > 0) || null;
   }
   function paidFor(contratoId, p){
     return round2(db.pagos.filter(pg => pg.contratoId === contratoId && pg.periodo === p).reduce((s, pg) => s + (Number(pg.monto) || 0), 0));
@@ -2667,7 +2703,9 @@
 
   function renderCobros(){
     fillBuildingSelect(cobrosEdificio, 'Todos los edificios');
-    const p = cobrosMes.value || monthOf(todayStr());
+    const mesCobro = cobrosMes.value || monthOf(todayStr());
+    // Pospago: en el mes elegido se cobran las cuotas del mes anterior.
+    const p = periodoQueSeCobraEn(mesCobro);
     const edf = cobrosEdificio.value;
     const enEdificio = (c) => !edf || edificioIdDeContrato(c) === edf;
     const cuotas = db.contratos.filter(c => enEdificio(c) && contractCoversPeriod(c, p)).map(c => cuota(c, p))
@@ -2677,13 +2715,13 @@
     const moneda = q => q.c.moneda;
 
     $('cobrosStats').innerHTML = [
-      stat('Esperado en ' + MESES[Number(p.slice(5)) - 1], moneyLines(sumByMoneda(cuotas, q => q.total, moneda)), plural(cuotas.length, 'cuota', 'cuotas'), true),
+      stat('Esperado en ' + MESES[Number(mesCobro.slice(5)) - 1],moneyLines(sumByMoneda(cuotas, q => q.total, moneda)), plural(cuotas.length, 'cuota', 'cuotas'), true),
       stat('Cobrado', moneyLines(sumByMoneda(cuotas, q => q.pagado, moneda)), plural(cuotas.filter(q => q.key === 'pagado').length, 'cuota pagada', 'cuotas pagadas') + ' por completo', true),
       stat('Por cobrar', moneyLines(sumByMoneda(cuotas, q => q.saldo, moneda)), atrasadas ? plural(atrasadas, 'cuota atrasada', 'cuotas atrasadas') : 'Ninguna atrasada', true),
       stat('Deuda acumulada', moneyLines(sumByMoneda(deudas, x => x.d.monto, x => x.c.moneda)), deudas.length ? plural(deudas.length, 'contrato debe', 'contratos deben') + ' meses vencidos' : 'Todos al día', true)
     ].join('');
 
-    $('cobrosCuotasTitulo').textContent = 'Cuotas de ' + fmtPeriodo(p);
+    $('cobrosCuotasTitulo').textContent = 'Cuotas que se cobran en ' + fmtPeriodo(mesCobro) + ' (mes de ' + fmtPeriodo(p) + ')';
     const deudaPorContrato = new Map(deudas.map(x => [x.c.id, x.d]));
     $('cobrosCuotas').innerHTML = cuotas.length
       ? '<table class="data-table"><thead><tr><th>Inquilino</th><th class="num">Cuota</th><th class="num">Pagado</th><th class="num">Saldo</th><th>Vence</th><th>Estado</th><th class="num">Deuda total</th><th></th></tr></thead><tbody>' +
@@ -2741,7 +2779,9 @@
     if (!contractCoversPeriod(c, periodo)) return 'Atención: el contrato no cubre ' + fmtPeriodo(periodo) + ' (' + fmtDate(c.fechaInicio) + ' – ' + fmtDate(c.fechaFin) + ').';
     const q = cuota(c, periodo);
     const d = deudaDe(c);
-    return 'Cuota ' + fmtMoney(q.monto, c.moneda) + (q.itbis ? ' (incluye ITBIS ' + fmtMoney(q.itbis, c.moneda) + ')' : '') + (q.recargo ? ' + recargo ' + fmtMoney(q.recargo, c.moneda) : '') +
+    return 'Cubre del ' + fmtDate(inicioDePeriodo(c, periodo)) + ' al ' + fmtDate(finDePeriodo(c, periodo)) + ', vence el ' + fmtDate(q.vence) +
+      (q.saldo <= 0 ? ' (ya pagada)' : q.vence < todayStr() ? ' (atrasada)' : inicioDePeriodo(c, periodo) > todayStr() ? ' (pago adelantado)' : '') + '. ' +
+      'Cuota ' + fmtMoney(q.monto, c.moneda) + (q.itbis ? ' (incluye ITBIS ' + fmtMoney(q.itbis, c.moneda) + ')' : '') + (q.recargo ? ' + recargo ' + fmtMoney(q.recargo, c.moneda) : '') +
       ' · pagado ' + fmtMoney(q.pagado, c.moneda) + ' · saldo ' + fmtMoney(q.saldo, c.moneda) + '.' +
       (d.monto > 0 ? ' Deuda vencida total: ' + fmtMoney(d.monto, c.moneda) + ' (' + plural(d.meses, 'cuota', 'cuotas') + ').' : '') +
       (d.primerPeriodo && d.primerPeriodo < periodo ? ' Ojo: hay cuotas anteriores pendientes desde ' + fmtPeriodo(d.primerPeriodo) + '.' : '');
@@ -2794,7 +2834,11 @@
     }
     const current = id ? byId(db.pagos, id) : null;
     if (current && current.grupo) { openPagoGrupoForm(current); return; }
-    const values = current ? Object.assign({}, current) : Object.assign({ fecha: todayStr(), periodo: monthOf(todayStr()), metodo: METODOS_PAGO[0], repartir: true }, defaults);
+    const values = current ? Object.assign({}, current) : Object.assign({ fecha: todayStr(), metodo: METODOS_PAGO[0], repartir: true }, defaults);
+    if (!current && !values.periodo) {
+      const c0 = byId(db.contratos, values.contratoId);
+      values.periodo = (c0 && proximaCuotaPendiente(c0)) || periodoQueSeCobraEn(monthOf(todayStr()));
+    }
     // En el formulario, "monto" es lo recibido; lo guardado incluye la retención.
     if (current) values.monto = round2((Number(current.monto) || 0) - (Number(current.retencion) || 0));
     if (!current && values.contratoId && values.periodo && values.monto == null) {
@@ -2827,6 +2871,10 @@
         const get = (n) => form.querySelector('[name="' + n + '"]');
         if (name === 'contratoId' || name === 'periodo') {
           const c = byId(db.contratos, get('contratoId').value);
+          if (!current && name === 'contratoId' && c) {
+            const pend = proximaCuotaPendiente(c);
+            if (pend) get('periodo').value = pend;
+          }
           const periodo = get('periodo').value;
           if (!current && c && periodo && contractCoversPeriod(c, periodo)) {
             const prop = propuestaPago(c, periodo);
@@ -2947,6 +2995,107 @@
     });
     await persist();
     renderActive();
+  }
+
+  // ---------- Facturas del contrato ----------
+  // Una factura por cada mes del contrato, de la fecha de inicio a la de
+  // fin: las pasadas (pagadas o atrasadas) y las futuras (por cobrar o
+  // pagadas por adelantado). Se calculan al vuelo a partir de las cuotas y
+  // los pagos, así que siempre están al día.
+  function facturasDe(c){
+    const hoy = todayStr();
+    const periodos = periodsUntil(c, lastPeriodOf(c));
+    return periodos.map((p, i) => {
+      const q = cuota(c, p);
+      const inicio = inicioDePeriodo(c, p);
+      const fin = finDePeriodo(c, p);
+      const recibos = db.pagos.filter(pg => pg.contratoId === c.id && pg.periodo === p).sort((a, b) => (a.fecha || '').localeCompare(b.fecha || ''));
+      const ultimoPago = recibos.length ? recibos[recibos.length - 1].fecha || '' : '';
+      let estado;
+      if (q.saldo <= 0) estado = ultimoPago && ultimoPago < inicio ? { key:'pagado', label:'Pagada por adelantado', tipo:'adelantada' } : { key:'pagado', label:'Pagada', tipo:'pagada' };
+      else if (q.vence < hoy) estado = { key: q.pagado > 0 ? 'parcial-atrasado' : 'atrasado', label: q.pagado > 0 ? 'Parcial · atrasada' : 'Atrasada', tipo:'atrasada' };
+      else if (inicio <= hoy) estado = { key: q.pagado > 0 ? 'parcial' : 'pendiente', label: q.pagado > 0 ? 'Parcial' : 'Por cobrar', tipo:'por-cobrar' };
+      else estado = { key: q.pagado > 0 ? 'parcial' : 'proximo', label: q.pagado > 0 ? 'Abono adelantado' : 'Futura', tipo:'futura' };
+      return { c, p, n: i + 1, total: periodos.length, q, inicio, fin, recibos, estado };
+    });
+  }
+
+  function facturasResumen(facturas){
+    const cuenta = (tipo) => facturas.filter(f => f.estado.tipo === tipo).length;
+    return [
+      [cuenta('pagada'), 'pagada', 'pagadas'], [cuenta('adelantada'), 'por adelantado', 'por adelantado'],
+      [cuenta('atrasada'), 'atrasada', 'atrasadas'], [cuenta('por-cobrar'), 'por cobrar', 'por cobrar'], [cuenta('futura'), 'futura', 'futuras']
+    ].filter(([n]) => n).map(([n, s, pl]) => n + ' ' + (n === 1 ? s : pl)).join(' · ');
+  }
+
+  function facturasContratoHtml(c){
+    const facturas = facturasDe(c);
+    if (!facturas.length) return '';
+    const m = (n) => esc(fmtMoney(n, c.moneda));
+    return '<details class="facturas-contrato"' + (isActive(c) ? ' open' : '') + '><summary>' +
+        '<span class="cell-main">' + esc(unidadLabel(byId(db.unidades, c.unidadId))) + ' · ' + esc(fmtDate(c.fechaInicio)) + ' – ' + esc(fmtDate(c.fechaFin)) + '</span>' +
+        '<span class="cell-sub">' + plural(facturas.length, 'factura', 'facturas') + ': ' + esc(facturasResumen(facturas)) + '</span>' +
+        '<button type="button" class="btn-panel" data-act="facturas-imprimir" data-id="' + esc(c.id) + '">Imprimir todas</button></summary>' +
+      '<div class="detail-table"><table class="data-table compact"><thead><tr><th>No.</th><th>Mes</th><th>Vence</th><th class="num">Monto</th><th class="num">Pagado</th><th class="num">Saldo</th><th>Estado</th><th>Recibos</th><th></th></tr></thead><tbody>' +
+      facturas.map(f => '<tr>' +
+        '<td class="muted">' + f.n + '/' + f.total + '</td>' +
+        '<td><span class="cell-main">' + esc(fmtPeriodo(f.p)) + '</span><span class="cell-sub nowrap">' + esc(fmtDate(f.inicio)) + ' – ' + esc(fmtDate(f.fin)) + '</span></td>' +
+        '<td class="nowrap">' + esc(fmtDate(f.q.vence)) + '</td>' +
+        '<td class="num">' + m(f.q.total) + (f.q.recargo ? '<span class="cell-sub warn-text">incluye recargo ' + m(f.q.recargo) + '</span>' : '') + '</td>' +
+        '<td class="num">' + (f.q.pagado ? m(f.q.pagado) : '<span class="muted">—</span>') + '</td>' +
+        '<td class="num">' + (f.q.saldo ? m(f.q.saldo) : '<span class="muted">—</span>') + '</td>' +
+        '<td>' + badge(f.estado.key, f.estado.label) + '</td>' +
+        '<td>' + (f.recibos.length ? f.recibos.map(pg => '<button type="button" class="link-btn" data-act="recibo" data-id="' + esc(pg.id) + '" title="' + esc(fmtDate(pg.fecha) + ' · ' + fmtMoney(pg.monto, pg.moneda)) + '">No. ' + esc(String(pg.numero || '').padStart(5, '0')) + '</button>').join('<br>') : '<span class="muted">—</span>') + '</td>' +
+        '<td><div class="row-actions">' +
+          (f.q.saldo > 0 ? '<button type="button" class="btn-brass" data-act="pagar" data-id="' + esc(c.id) + '" data-periodo="' + esc(f.p) + '">Pagar</button>' : '') +
+          '<button type="button" class="btn-panel" data-act="factura" data-id="' + esc(c.id) + '" data-periodo="' + esc(f.p) + '">Factura</button>' +
+        '</div></td></tr>').join('') +
+      '</tbody></table></div></details>';
+  }
+
+  function facturaHtml(f){
+    const c = f.c;
+    const t = inquilinosDe(c)[0] || {};
+    const u = byId(db.unidades, c.unidadId);
+    const b = edificioDe(u) || {};
+    const q = f.q;
+    const m = (n) => esc(fmtMoney(n, c.moneda));
+    const fila = (label, valor, fuerte) => '<tr><td style="padding:5px 0;color:#444;">' + label + '</td><td style="padding:5px 0;text-align:right;' + (fuerte ? 'font-weight:bold;' : '') + '">' + valor + '</td></tr>';
+    const sello = f.estado.tipo === 'pagada' || f.estado.tipo === 'adelantada' ? 'PAGADA' : f.estado.tipo === 'atrasada' ? 'VENCIDA' : 'PENDIENTE';
+    return '<div style="border:1.5px solid #333;border-radius:6px;padding:26px 30px;max-width:680px;margin:0 auto;font-size:11.5pt;">' +
+        '<table style="width:100%;border-collapse:collapse;"><tr>' +
+          '<td style="vertical-align:top;"><div style="font-size:17pt;font-weight:bold;letter-spacing:.04em;">FACTURA DE ALQUILER</div>' +
+            '<div style="color:#444;">' + esc(b.nombre || '') + (b.direccion ? '<br>' + esc(b.direccion) : '') + '</div>' + lineaDespacho() + '</td>' +
+          '<td style="vertical-align:top;text-align:right;"><div style="font-weight:bold;">Factura ' + f.n + ' de ' + f.total + '</div>' +
+            '<div>Vence: <b>' + esc(fmtDate(q.vence)) + '</b></div>' +
+            '<div style="margin-top:10px;display:inline-block;border:1.5px solid #333;padding:4px 12px;font-weight:bold;letter-spacing:.08em;">' + sello + '</div></td>' +
+        '</tr></table>' +
+        '<table style="width:100%;margin:18px 0 12px;border:1px solid #999;border-collapse:collapse;font-size:10.5pt;"><tr>' +
+          '<td style="padding:6px 10px;width:50%;vertical-align:top;"><b>Inquilino:</b> ' + esc(inquilinosDe(c).map(x => x.nombre).join('; ') || '—') + (t.documento ? '<br><b>Documento:</b> ' + esc(t.documento) : '') + '</td>' +
+          '<td style="padding:6px 10px;vertical-align:top;"><b>Inmueble:</b> ' + esc(unidadLabel(u)) + '<br><b>Periodo:</b> ' + esc(fmtDate(f.inicio)) + ' al ' + esc(fmtDate(f.fin)) + '</td>' +
+        '</tr></table>' +
+        '<p style="margin:0 0 10px;">Alquiler correspondiente al mes de <b>' + esc(fmtPeriodo(f.p)) + '</b> (del ' + esc(fmtDateLong(f.inicio)) + ' al ' + esc(fmtDateLong(f.fin)) + '), pagadero a mes vencido a más tardar el ' + esc(fmtDateLong(q.vence)) + '.</p>' +
+        '<table style="width:100%;border-collapse:collapse;border-top:1px solid #333;">' +
+          fila('Alquiler', m(q.alquiler)) +
+          (q.itbis ? fila('ITBIS', m(q.itbis)) : '') +
+          (q.recargo ? fila('Recargo por mora', m(q.recargo)) : '') +
+          '<tr><td colspan="2" style="border-top:1px solid #333;"></td></tr>' +
+          fila('Total de la factura', m(q.total), true) +
+          (q.pagado ? fila('Pagado' + (f.recibos.length ? ' (recibo' + (f.recibos.length > 1 ? 's' : '') + ' No. ' + esc(f.recibos.map(pg => String(pg.numero || '').padStart(5, '0')).join(', ')) + ')' : ''), m(q.pagado)) : '') +
+          fila('Saldo pendiente', m(q.saldo), true) +
+        '</table>' +
+      '</div>';
+  }
+
+  async function printFacturas(id, periodo){
+    const c = byId(db.contratos, id);
+    if (!c) return;
+    const facturas = facturasDe(c).filter(f => !periodo || f.p === periodo);
+    if (!facturas.length) { await ui.showNotice('Este contrato no tiene facturas: revisa sus fechas de inicio y fin.', 'Sin facturas'); return; }
+    const bodyHtml = facturas.map((f, i) => '<div style="' + (i < facturas.length - 1 ? 'page-break-after:always;break-after:page;' : '') + 'padding:6px 0;">' + facturaHtml(f) + '</div>').join('');
+    const t = inquilinosDe(c)[0] || { nombre:'inquilino' };
+    const nombre = t.nombre.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-zA-Z0-9]+/g, '_');
+    await printHtml(bodyHtml, (periodo ? 'Factura_' + periodo + '_' : 'Facturas_') + nombre);
   }
 
   // Recibo imprimible: se abre en el navegador, igual que la impresión del redactor.
@@ -3846,13 +3995,16 @@
     return Array.from({ length: MESES_PROYECCION }, (_, i) => {
       const p = addMonthsP(mes, i);
       const contratos = db.contratos.filter(c => isActive(c) && filtro(c) && contractCoversPeriod(c, p));
+      // Pospago: lo que entra en el mes p son las cuotas del mes anterior.
+      const perCobro = periodoQueSeCobraEn(p);
       let esperado = 0, cobrado = 0, comision = 0;
-      contratos.forEach(c => {
+      const deCobro = db.contratos.filter(c => isActive(c) && filtro(c) && contractCoversPeriod(c, perCobro));
+      deCobro.forEach(c => {
         const a = proximoAumento(c);
-        const alquiler = a && p >= a.periodo ? a.nuevo : montoEn(c, p);
+        const alquiler = a && perCobro >= a.periodo ? a.nuevo : montoEn(c, perCobro);
         const total = round2(alquiler + itbisDe(c, alquiler));
         esperado += total;
-        cobrado += Math.min(paidFor(c.id, p), total);
+        cobrado += Math.min(paidFor(c.id, perCobro), total);
         const k = comisionDeUnidad(byId(db.unidades, c.unidadId));
         const v = Number(k.comisionValor) || 0;
         if (k.comisionTipo === 'porcentaje') comision += total * v / 100;
@@ -3861,7 +4013,7 @@
       const terminan = contratos.filter(c => lastPeriodOf(c) === p && !c.renovadoA);
       const ocupadas = new Set(db.contratos.filter(c => isActive(c) && contractCoversPeriod(c, p)).map(c => c.unidadId));
       const vacias = unidades.filter(u => !ocupadas.has(u.id));
-      return { p, contratos: contratos.length, esperado: round2(esperado), cobrado: round2(cobrado), comision: round2(comision), terminan,
+      return { p, contratos: contratos.length, cuotas: deCobro.length, esperado: round2(esperado), cobrado: round2(cobrado), comision: round2(comision), terminan,
         vacias: vacias.length, rentaVacias: round2(vacias.reduce((s, u) => s + (Number(u.renta) || 0), 0)) };
     });
   }
@@ -3875,7 +4027,7 @@
       filas.map(f => {
         const pct = f.esperado ? Math.min(100, Math.round(f.cobrado / f.esperado * 100)) : 0;
         return '<tr><td><span class="cell-main">' + esc(fmtPeriodo(f.p).replace(/^./, ch => ch.toUpperCase())) + '</span>' + (f.p === actual ? '<span class="cell-sub">Este mes</span>' : '') + '</td>' +
-          '<td class="num">' + f.contratos + '</td>' +
+          '<td class="num">' + f.cuotas + '</td>' +
           '<td class="num"><span class="cell-main">' + n(f.esperado) + '</span></td>' +
           '<td class="num">' + (f.p === actual ? n(f.cobrado) + '<span class="proy-barra" title="' + pct + '% cobrado"><span style="width:' + pct + '%"></span></span>' : '<span class="muted">—</span>') + '</td>' +
           '<td class="num">' + n(f.comision) + '</td>' +
@@ -6833,9 +6985,11 @@
     'contrato-pdf': contratoPdf,
     'subir-firmado': subirFirmado,
     'ver-firmado': (id) => { const c = byId(db.contratos, id); if (c && c.firmado) abrirArchivoContrato(c, c.firmado.archivo); },
-    'pagar': (id, btn) => openPagoForm(null, { contratoId: id, periodo: btn.dataset.periodo || monthOf(todayStr()) }),
+    'pagar': (id, btn) => openPagoForm(null, { contratoId: id, periodo: btn.dataset.periodo || null }),
     'recibo': (id) => printRecibo(id),
     'recibo-pdf': (id) => printRecibo(id, true),
+    'factura': (id, btn) => printFacturas(id, btn.dataset.periodo),
+    'facturas-imprimir': (id) => printFacturas(id),
     'editar-pago': (id) => openPagoForm(id),
     'borrar-pago': deletePago,
     'separar-pago': separarPago,
