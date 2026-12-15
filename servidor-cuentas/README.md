@@ -13,6 +13,44 @@ que `pg`.
 - Los tokens que recibe el programa se firman con la misma clave Ed25519
   que el servidor de licencias.
 
+## Primer paso: crear tu cuenta de vendedor
+
+La cuenta de vendedor es la tuya: con ella creas las empresas (cada
+cliente) desde el programa. Se crea una sola vez, desde el VPS:
+
+1. Abre **PowerShell** en tu computadora y conéctate al VPS:
+
+   ```
+   ssh root@162.35.18.189
+   ```
+
+2. Ya dentro del VPS, crea la cuenta (cambia el correo y el nombre por los tuyos):
+
+   ```
+   docker exec -it renthouse-cuentas node consola.mjs crear-vendedor tucorreo@gmail.com "Tu nombre"
+   ```
+
+   Responde algo así:
+
+   ```
+   Cuenta de vendedor creada: tucorreo@gmail.com
+   Contraseña temporal: abcd-efgh-ijkl
+   (se cambia al entrar)
+   ```
+
+3. Copia esa contraseña temporal y escribe `exit` para salir del VPS.
+4. Abre el programa, entra con tu correo y la contraseña temporal, y elige
+   tu contraseña definitiva (mínimo 8 caracteres).
+5. En **Configuración → Usuarios y permisos** verás "+ Nueva empresa":
+   ahí creas a cada cliente. El programa te da la contraseña temporal del
+   dueño de esa empresa para que se la entregues.
+
+Si olvidas tu contraseña, repite el paso 1 y luego:
+
+```
+docker exec -it renthouse-cuentas node consola.mjs nueva-clave tucorreo@gmail.com
+```
+
 ## Rutas
 
 | Ruta | Sesión | Para qué |
