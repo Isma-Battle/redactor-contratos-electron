@@ -5,6 +5,11 @@ de los datos del programa. Node 22 + PostgreSQL 16, sin más dependencias
 que `pg`.
 
 - Cada empresa ve solo sus datos (`registros.empresa_id`).
+- **Módulos** (como las aplicaciones de Odoo): Alquileres, Finanzas, Legal,
+  Autopartes y Redactor. El vendedor elige los de cada empresa
+  (`empresas.modulos`). **Permisos**: dentro de esos módulos, el dueño elige
+  qué pantallas y acciones usa cada usuario (`usuarios.modulos`). Ver
+  `src/modulos.mjs`.
 - Roles: **vendedor** (administra empresas), **admin** (dueño de una
   empresa, crea sus usuarios) y usuario normal (solo sus secciones).
 - El programa sigue funcionando sin internet: trabaja con su archivo local

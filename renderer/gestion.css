@@ -1816,3 +1816,34 @@ body.ap-kiosco .apc{height:100vh;}
 .nav-sync[data-estado="warn"] .backup-dot{background:var(--warning); box-shadow:0 0 0 3px color-mix(in srgb, var(--warning) 20%, transparent);}
 .nav-sync[data-estado="err"] .backup-dot{background:var(--danger); box-shadow:0 0 0 3px color-mix(in srgb, var(--danger) 20%, transparent);}
 .nav-sync[data-estado=""] .backup-dot{background:var(--accent); box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);}
+
+/* ---------- Módulos (como las aplicaciones de Odoo) ---------- */
+.mod-grid{display:grid; grid-template-columns:repeat(auto-fill, minmax(250px, 1fr)); gap:12px; margin-top:12px;}
+.mod-card{display:grid; grid-template-columns:44px 1fr; grid-template-rows:1fr auto; gap:6px 12px; padding:14px;
+  border:1px solid var(--border); border-radius:10px; background:var(--surface-raised);}
+.mod-card.off{opacity:.62;}
+.mod-card.off .mod-icono{filter:grayscale(1);}
+.mod-icono{width:44px; height:44px; border-radius:10px; display:grid; place-items:center; font-weight:800; font-size:1.2rem;
+  color:#fff; background:var(--mod-color, var(--accent));}
+[data-mod="alquileres"]{--mod-color:#2f6db5;}
+[data-mod="finanzas"]{--mod-color:#2e8b57;}
+[data-mod="legal"]{--mod-color:#7a4fb0;}
+[data-mod="autopartes"]{--mod-color:#c8661b;}
+[data-mod="redactor"]{--mod-color:#9a3046;}
+.mod-texto strong{display:block; font-size:.92rem; color:var(--text);}
+.mod-texto span{display:block; margin-top:2px; font-size:.78rem; line-height:1.35; color:var(--text-muted);}
+.mod-pie{grid-column:1 / -1; display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:30px;}
+.mod-estado{font-size:.76rem; font-weight:700; color:var(--text-muted);}
+.mod-estado.on{color:var(--success);}
+.mod-chip{display:inline-block; margin:2px 4px 2px 0; padding:2px 8px; border-radius:999px; font-size:.72rem; font-weight:700;
+  color:#fff; background:var(--mod-color, var(--accent));}
+/* Módulos al crear o editar una empresa: tarjetas con casilla. */
+.check-list.mod-cards{grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)); gap:8px; max-height:none; padding:0; border:0; background:none;}
+.modal .check-list.mod-cards .check-item{align-items:flex-start; padding:10px 12px; border:1px solid var(--border-strong); border-radius:9px;
+  background:var(--surface-raised); border-left:5px solid var(--mod-color, var(--accent)); cursor:pointer;}
+.modal .check-list.mod-cards .check-item:has(input:checked){border-color:var(--mod-color, var(--accent)); box-shadow:0 0 0 1px var(--mod-color, var(--accent)) inset;}
+.check-text strong{display:block; font-size:.85rem;}
+.check-desc{display:block; margin-top:2px; font-size:.74rem; font-weight:400; line-height:1.35; color:var(--text-muted);}
+.check-list.per-modulo{max-height:220px;}
+.check-list.per-modulo .check-desc{display:inline; margin:0 0 0 4px; font-size:.68rem; text-transform:uppercase; letter-spacing:.03em;}
+.check-list.per-modulo .check-text strong{display:inline; font-weight:500;}

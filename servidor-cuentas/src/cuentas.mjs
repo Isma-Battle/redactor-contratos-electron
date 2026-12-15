@@ -4,7 +4,7 @@
 // empresas; el dueño de una empresa, sus usuarios).
 // ---------------------------------------------------------------
 import fs from 'node:fs';
-import { MODULOS, ROLES, limpiarModulos, interseccion, modulosEfectivos, planDe } from './modulos.mjs';
+import { PERMISOS, ROLES, limpiarApps, appsDe, permisosDeApps, limpiarPermisos, modulosEfectivos, planDe } from './modulos.mjs';
 import { hashClave, verificarClave, gastarTiempo, nuevoToken, hashToken, nuevoId, claveTemporal, correoValido, normalizarCorreo, texto } from './seguridad.mjs';
 
 const DIAS_SESION = 60;
@@ -17,19 +17,19 @@ export function crearCuentas({ base, firmar, licenciasArchivo }) {
   const uno = async (sql, p) => (await q(sql, p)).rows[0] || null;
 
   function publicoUsuario(u, empresa) {
-    return { id: u.id, email: u.email, nombre: u.nombre, rol: ROLES.includes(u.rol) ? u.rol : '', modulos: limpiarModulos(u.modulos),
+    return { id: u.id, email: u.email, nombre: u.nombre, rol: ROLES.includes(u.rol) ? u.rol : '', modulos: limpiarPermisos(u.modulos),
       efectivos: modulosEfectivos(u, empresa), suspendido: u.suspendido, debeCambiar: u.debe_cambiar,
       creado: u.creado, ultimoIngreso: u.ultimo_ingreso };
   }
   function publicoEmpresa(e) {
-    return { id: e.id, nombre: e.nombre, modulos: limpiarModulos(e.modulos), maxUsuarios: e.max_usuarios, maxEquipos: e.max_equipos,
+    return { id: e.id, nombre: e.nombre, modulos: appsDe(e), maxUsuarios: e.max_usuarios, maxEquipos: e.max_equipos,
       suspendida: e.suspendida, creada: e.creada, notas: e.notas };
   }
   // Lo que recibe el programa al entrar o al renovar la sesión.
   function respuestaSesion(u, e, equipo, token) {
     const m = modulosEfectivos(u, e);
     const datos = { k: u.email, u: u.id, e: e.id, d: equipo, p: planDe(m), t: Date.now() };
-    if (m) datos.m = m;
+    datos.m = m;
     if (ROLES.includes(u.rol)) datos.r = u.rol;
     const r = { ok: true, usuario: publicoUsuario(u, e), empresa: { id: e.id, nombre: e.nombre }, licencia: firmar(datos), plan: datos.p };
     if (token) r.sesion = token;
@@ -97,7 +97,7 @@ export function crearCuentas({ base, firmar, licenciasArchivo }) {
     const e = await uno('SELECT * FROM empresas WHERE id = $1', [u.empresa_id]);
     if (u.suspendido || (e.suspendida && u.rol !== 'vendedor')) return { ok: false, reason: 'disabled' };
     const m = modulosEfectivos(u, e);
-    if (m && !m.length) return { ok: false, reason: 'disabled' };
+    if (!m.length) return { ok: false, reason: 'disabled' };
     if (u.rol !== 'vendedor' && !(await equipoPermitido(e, equipo))) return { ok: false, reason: 'device_limit', max: e.max_equipos };
     const token = await abrirSesion(u, equipo, cuerpo.equipoNombre);
     return respuestaSesion(u, e, equipo, token);
@@ -140,12 +140,11 @@ export function crearCuentas({ base, firmar, licenciasArchivo }) {
     if (!Object.prototype.hasOwnProperty.call(todo, clave)) return null;
     try { return JSON.parse(todo[clave]) || {}; } catch (err) { return {}; }
   }
-  function modulosLicencia(r) {
-    let m = null;
-    if (Array.isArray(r.modulos)) m = limpiarModulos(r.modulos);
-    else if (r.plan === 'redactor') m = ['redactor', 'configuracion'];
-    return m;
+  function permisosLicencia(r) {
+    if (Array.isArray(r.modulos)) return limpiarPermisos(r.modulos);
+    return r.plan === 'redactor' ? ['redactor', 'configuracion'] : null;
   }
+  const appsLicencia = (r) => Array.isArray(r.modulos) ? limpiarApps(r.modulos) : r.plan === 'redactor' ? ['redactor'] : null;
   async function vincularLicencia(cuerpo) {
     const clave = texto(cuerpo.licencia, 80);
     const email = normalizarCorreo(cuerpo.email);
@@ -169,14 +168,14 @@ export function crearCuentas({ base, firmar, licenciasArchivo }) {
       if (!v) return { ok: false, reason: 'owner_not_linked' };
       empresaId = v.empresa_id;
       usuarioRol = '';
-      usuarioModulos = modulosLicencia(lic);
+      usuarioModulos = permisosLicencia(lic);
     }
     const hash = await hashClave(pass);
     const u = await base.transaccion(async (db) => {
       if (!empresaId) {
         empresaId = nuevoId();
         await db.query('INSERT INTO empresas (id, nombre, modulos, max_usuarios) VALUES ($1, $2, $3, $4)',
-          [empresaId, texto(cuerpo.empresa || lic.nombre || email, 80), JSON.stringify(modulosLicencia(lic)),
+          [empresaId, texto(cuerpo.empresa || lic.nombre || email, 80), JSON.stringify(appsLicencia(lic)),
             lic.rol === 'admin' ? Math.max(0, Number(lic.maxUsuarios) || 0) : 0]);
       }
       const id = nuevoId();
@@ -216,7 +215,7 @@ export function crearCuentas({ base, firmar, licenciasArchivo }) {
       const ids = await base.transaccion(async (db) => {
         const e = nuevoId(), u = nuevoId();
         await db.query('INSERT INTO empresas (id, nombre, modulos, max_usuarios, max_equipos, notas) VALUES ($1, $2, $3, $4, $5, $6)',
-          [e, texto(cuerpo.nombre, 80) || email, JSON.stringify(limpiarModulos(cuerpo.modulos)), entero(cuerpo.maxUsuarios, 0, 500),
+          [e, texto(cuerpo.nombre, 80) || email, JSON.stringify(limpiarApps(cuerpo.modulos)), entero(cuerpo.maxUsuarios, 0, 500),
             cuerpo.maxEquipos ? entero(cuerpo.maxEquipos, 1, 500) : null, texto(cuerpo.notas, 500)]);
         await db.query('INSERT INTO usuarios (id, empresa_id, email, nombre, clave, debe_cambiar, rol) VALUES ($1, $2, $3, $4, $5, true, $6)',
           [u, e, email, texto(cuerpo.nombreUsuario, 80), hash, 'admin']);
@@ -230,7 +229,7 @@ export function crearCuentas({ base, firmar, licenciasArchivo }) {
       if (!e) return { ok: false, reason: 'not_found' };
       const n = {
         nombre: 'nombre' in cuerpo ? texto(cuerpo.nombre, 80) || e.nombre : e.nombre,
-        modulos: 'modulos' in cuerpo ? limpiarModulos(cuerpo.modulos) : e.modulos,
+        modulos: 'modulos' in cuerpo ? limpiarApps(cuerpo.modulos) : e.modulos,
         max_usuarios: 'maxUsuarios' in cuerpo ? entero(cuerpo.maxUsuarios, 0, 500) : e.max_usuarios,
         max_equipos: 'maxEquipos' in cuerpo ? (cuerpo.maxEquipos ? entero(cuerpo.maxEquipos, 1, 500) : null) : e.max_equipos,
         suspendida: 'suspendida' in cuerpo ? !!cuerpo.suspendida : e.suspendida,
@@ -245,14 +244,10 @@ export function crearCuentas({ base, firmar, licenciasArchivo }) {
     const empresaId = vendedor && cuerpo.empresaId ? cuerpo.empresaId : yo.empresa_id;
     const emp = await uno('SELECT * FROM empresas WHERE id = $1', [empresaId]);
     if (!emp) return { ok: false, reason: 'not_found' };
-    // Secciones que se pueden dar: las de la empresa (y, para el dueño, las suyas).
-    const tope = vendedor ? emp.modulos : interseccion(emp.modulos, modulosEfectivos(yo, s.empresa));
-    const limitar = (lista) => {
-      const m = limpiarModulos(lista);
-      if (vendedor) return m;
-      // Sin lista = todo lo que él puede dar.
-      return m ? interseccion(m, tope) : (tope ? limpiarModulos(tope) : null);
-    };
+    // Permisos que se pueden dar: los de los módulos de la empresa.
+    const tope = permisosDeApps(appsDe(emp));
+    // Sin lista = todo lo de los módulos de la empresa.
+    const limitar = (lista) => { const m = limpiarPermisos(lista); return m ? m.filter(p => tope.includes(p)) : null; };
     const delaEmpresa = async (id) => {
       const u = await uno('SELECT * FROM usuarios WHERE id = $1 AND empresa_id = $2', [id, empresaId]);
       // Un dueño no se administra a sí mismo ni al vendedor.
@@ -263,7 +258,7 @@ export function crearCuentas({ base, firmar, licenciasArchivo }) {
     if (accion === 'usuarios-listar') {
       const r = await q(`SELECT u.*, (SELECT count(*) FROM sesiones s WHERE s.usuario_id = u.id AND s.expira > now()) AS sesiones
         FROM usuarios u WHERE u.empresa_id = $1 ORDER BY u.rol = 'admin' DESC, u.nombre, u.email`, [empresaId]);
-      return { ok: true, empresa: publicoEmpresa(emp), tope: tope ? limpiarModulos(tope) : null, maxUsuarios: emp.max_usuarios, yo: yo.id,
+      return { ok: true, empresa: publicoEmpresa(emp), tope, maxUsuarios: emp.max_usuarios, yo: yo.id,
         usuarios: r.rows.map(u => Object.assign(publicoUsuario(u, emp), { sesiones: Number(u.sesiones) })) };
     }
     if (accion === 'usuario-crear') {
@@ -313,7 +308,7 @@ export function crearCuentas({ base, firmar, licenciasArchivo }) {
     return { ok: false, reason: 'bad_request' };
   }
 
-  return { cargarSesion, bloqueada, entrar, sesion, salir, cambiarClave, verificarClaveSesion, vincularLicencia, admin, MODULOS };
+  return { cargarSesion, bloqueada, entrar, sesion, salir, cambiarClave, verificarClaveSesion, vincularLicencia, admin, PERMISOS };
 }
 
 function entero(v, min, max) { return Math.max(min, Math.min(max, Math.floor(Number(v) || 0))); }

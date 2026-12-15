@@ -6433,25 +6433,39 @@
     }
   }
 
-  // ---------- Mi cuenta y Usuarios y permisos (Configuración) ----------
-  // Las cuentas viven en el servidor de cuentas (servidor-cuentas/). El
-  // vendedor administra empresas (cada cliente) y sus usuarios; el dueño de
-  // una empresa ("admin"), los usuarios de la suya. Cada persona entra con
-  // su correo; los cambios de permisos le llegan al abrir el programa o en
-  // la siguiente renovación de su sesión.
-  const GRUPOS_SECCIONES = [
-    ['Gestión', ['resumen', 'propietarios', 'edificios', 'unidades', 'inquilinos', 'contratos', 'mantenimiento']],
-    ['Finanzas', ['cobros', 'gastos', 'liquidaciones', 'balance', 'reportes']],
-    ['Legal', ['clientes', 'casos', 'agenda']],
-    ['Autopartes', ['tablero', 'caja', 'ventas', 'apclientes', 'inventario', 'compras', 'proveedores']],
-    ['Autopartes: permisos', Object.keys(PERMISOS_AP)],
-    ['Documentos', ['redactor']],
-    ['Sistema', ['configuracion']]
-  ];
-  const TODAS_SECCIONES = GRUPOS_SECCIONES.flatMap(g => g[1]);
-  // Lo que significa "sin lista de secciones".
-  const SECCIONES_POR_DEFECTO = TODAS_SECCIONES.filter(v => !SECCIONES_APARTE.includes(v));
-  const NOMBRE_SECCION = (v) => v === 'redactor' ? 'Redactor' : VIEW_TITLES[v] || PERMISOS_AP[v];
+  // ---------- Mi cuenta, Módulos y Usuarios (Configuración) ----------
+  // Las cuentas viven en el servidor de cuentas (servidor-cuentas/).
+  //
+  // MÓDULOS (como las aplicaciones de Odoo): los apartados del panel. El
+  // vendedor elige qué módulos tiene cada empresa (cada cliente).
+  // PERMISOS: dentro de los módulos de su empresa, el dueño ("admin")
+  // elige qué pantallas y acciones puede usar cada usuario. El dueño tiene
+  // siempre todo lo de sus módulos. Los cambios le llegan a cada persona al
+  // abrir el programa o al renovar su sesión.
+  // Igual que en servidor-cuentas/src/modulos.mjs.
+  const MODULOS_APP = {
+    alquileres: { nombre:'Alquileres', desc:'Propietarios, edificios, apartamentos, inquilinos, contratos y mantenimiento.',
+      vistas:['resumen', 'propietarios', 'edificios', 'unidades', 'inquilinos', 'contratos', 'mantenimiento'] },
+    finanzas: { nombre:'Finanzas', desc:'Cobros y recibos, gastos, liquidaciones a propietarios, balance y reportes.',
+      vistas:['cobros', 'gastos', 'liquidaciones', 'balance', 'reportes'], requiere:['alquileres'] },
+    legal: { nombre:'Legal', desc:'Clientes, casos y agenda del despacho.', vistas:['clientes', 'casos', 'agenda'] },
+    autopartes: { nombre:'Autopartes', desc:'Caja táctil, facturas con NCF, inventario con QR, compras, proveedores y ventas a crédito.',
+      vistas:['tablero', 'caja', 'ventas', 'apclientes', 'inventario', 'compras', 'proveedores'], acciones:Object.keys(PERMISOS_AP) },
+    redactor: { nombre:'Redactor de contratos', desc:'Contratos y documentos con modelos, en Word y PDF.', vistas:['redactor'] }
+  };
+  const LISTA_MODULOS = Object.keys(MODULOS_APP);
+  // Empresas sin lista: todo menos Autopartes.
+  const MODULOS_POR_DEFECTO = ['alquileres', 'finanzas', 'legal', 'redactor'];
+  const elementosModulo = (a) => MODULOS_APP[a].vistas.concat(MODULOS_APP[a].acciones || []);
+  const NOMBRE_PERMISO = (v) => v === 'redactor' ? 'Redactor' : v === 'configuracion' ? 'Configuración' : VIEW_TITLES[v] || PERMISOS_AP[v];
+  // Con los módulos que cada uno necesita (Finanzas usa los de Alquileres).
+  function conRequeridos(lista){
+    const s = new Set(lista || []);
+    [...s].forEach(a => (MODULOS_APP[a] && MODULOS_APP[a].requiere || []).forEach(r => s.add(r)));
+    return LISTA_MODULOS.filter(a => s.has(a));
+  }
+  const modulosDe = (e) => e && Array.isArray(e.modulos) ? e.modulos.filter(a => MODULOS_APP[a]) : MODULOS_POR_DEFECTO.slice();
+  const chipsModulos = (apps) => apps.length ? apps.map(a => '<span class="mod-chip" data-mod="' + a + '">' + esc(MODULOS_APP[a].nombre) + '</span>').join('') : '<span class="cell-sub">Sin módulos</span>';
   const ERRORES_CUENTA = { offline:'No hay conexión con el servidor de cuentas.', forbidden:'Tu usuario no puede administrar esto.',
     limit_reached:'Ya se crearon todos los usuarios que permite el plan de esta empresa.', email_taken:'Ese correo ya tiene cuenta.',
     bad_email:'Ese correo no es válido.', bad_request:'El servidor no entendió la solicitud.', session_expired:'Tu sesión terminó. Vuelve a entrar.',
@@ -6461,10 +6475,20 @@
   // empresaId: la empresa que está mirando el vendedor (null = la lista de empresas).
   let usuariosCfg = { empresaId:null, datos:null, empresas:null, cargando:false, error:'' };
 
-  function seccionesTexto(m){
-    if (!m) return 'Todas menos Autopartes';
-    if (TODAS_SECCIONES.every(v => m.includes(v))) return 'Todas las secciones';
-    return plural(m.length, 'sección', 'secciones') + ': ' + m.map(NOMBRE_SECCION).filter(Boolean).join(', ');
+  // Qué puede usar un usuario, por módulo: "Alquileres · Legal: Agenda".
+  // lista null = todo lo de los módulos de su empresa.
+  function resumenPermisos(lista, apps){
+    const partes = apps.map(a => {
+      const el = elementosModulo(a);
+      const tiene = lista ? el.filter(x => lista.includes(x)) : el;
+      if (!tiene.length) return null;
+      if (tiene.length === el.length) return MODULOS_APP[a].nombre;
+      const vistas = tiene.filter(x => MODULOS_APP[a].vistas.includes(x));
+      const acciones = tiene.length - vistas.length;
+      return MODULOS_APP[a].nombre + ': ' + (vistas.length ? vistas.map(NOMBRE_PERMISO).join(', ') : 'sin pantallas') +
+        (acciones ? ' (+' + plural(acciones, 'permiso', 'permisos') + ')' : '');
+    }).filter(Boolean);
+    return partes.length ? partes.join(' · ') : 'Sin acceso a ningún módulo';
   }
   const cuando = (iso) => iso ? fmtDate(String(iso).slice(0, 10)) : 'nunca';
 
@@ -6478,12 +6502,18 @@
     else usuariosCfg.datos = r && r.ok ? r : null;
     usuariosCfg.cargando = false;
     usuariosCfg.error = r && r.ok ? '' : errorCuenta(r);
+    // Para el catálogo del vendedor: cuántas empresas usan cada módulo.
+    if (!listaEmpresas && permisos.rol === 'vendedor' && !usuariosCfg.empresas) {
+      const e = await llamarAdmin('empresas-listar');
+      if (e && e.ok) usuariosCfg.empresas = e.empresas;
+    }
     renderUsuariosCfg();
   }
 
   // cargar: true al entrar en Configuración.
   function renderUsuariosCfg(cargar){
     renderCuentaCfg();
+    renderModulosCfg();
     const sec = $('cfgUsuarios');
     if (!sec) return;
     sec.hidden = !permisos.rol || !window.rcCuenta;
@@ -6496,13 +6526,13 @@
     const nuevo = $('cfgUsuariosNuevo');
     nuevo.textContent = viendoEmpresas ? '+ Nueva empresa' : '+ Nuevo usuario';
     if (viendoEmpresas) {
-      $('cfgUsuariosDesc').textContent = 'Cada cliente es una empresa con sus usuarios y sus datos, separados de las demás. Elige qué secciones tiene y cuántos usuarios y equipos puede usar.';
+      $('cfgUsuariosDesc').textContent = 'Cada cliente es una empresa con sus usuarios y sus datos, separados de las demás. Elige qué módulos tiene y cuántos usuarios y equipos puede usar.';
       nuevo.disabled = false;
     } else {
       const d = usuariosCfg.datos;
       const empleados = d ? d.usuarios.filter(u => !u.rol).length : 0;
-      $('cfgUsuariosDesc').textContent = (vendedor && d ? 'Usuarios de ' + d.empresa.nombre + '. ' : 'Crea los usuarios de tu equipo: cada uno entra con su correo y ve solo las secciones que marques. ') +
-        (d ? 'Usuarios: ' + empleados + ' de ' + d.maxUsuarios + '.' : '');
+      $('cfgUsuariosDesc').textContent = (vendedor && d ? 'Usuarios de ' + d.empresa.nombre + '. ' : 'Crea los usuarios de tu equipo: cada uno entra con su correo y usa solo lo que le permitas. ') +
+        (d ? 'Usuarios: ' + empleados + ' de ' + d.maxUsuarios + '.' : '') + ' Los permisos se dan dentro de los módulos de la empresa.';
       nuevo.disabled = !d || (!vendedor && empleados >= d.maxUsuarios);
     }
     const volver = vendedor && usuariosCfg.empresaId ? '<button type="button" class="link-btn usr-volver" data-act="usr-volver">← Todas las empresas</button>' : '';
@@ -6512,9 +6542,9 @@
     if (viendoEmpresas) {
       const es = usuariosCfg.empresas;
       lista.innerHTML = es.length
-        ? '<table class="data-table compact usr-tabla"><thead><tr><th>Empresa</th><th>Secciones</th><th>Uso</th><th>Estado</th><th></th></tr></thead><tbody>' +
+        ? '<table class="data-table compact usr-tabla"><thead><tr><th>Empresa</th><th>Módulos</th><th>Uso</th><th>Estado</th><th></th></tr></thead><tbody>' +
           es.map(e => '<tr' + (e.suspendida ? ' class="usr-suspendida"' : '') + '><td><span class="cell-main">' + esc(e.nombre) + '</span>' + (e.notas ? '<span class="cell-sub">' + esc(e.notas) + '</span>' : '') + '</td>' +
-            '<td class="usr-secciones">' + esc(seccionesTexto(e.modulos)) + '</td>' +
+            '<td class="usr-secciones">' + chipsModulos(modulosDe(e)) + '</td>' +
             '<td>' + esc(plural(e.usuarios, 'usuario', 'usuarios')) + ' · ' + esc(plural(e.registros, 'registro', 'registros')) +
               '<span class="cell-sub">Límite: ' + esc(e.maxUsuarios) + ' empleados' + (e.maxEquipos ? ', ' + esc(e.maxEquipos) + ' equipos' : '') + '</span>' +
               '<span class="cell-sub">Último ingreso: ' + esc(cuando(e.ultimoIngreso)) + '</span></td>' +
@@ -6527,7 +6557,7 @@
     }
     const d = usuariosCfg.datos;
     lista.innerHTML = volver + (d.usuarios.length
-      ? '<table class="data-table compact usr-tabla"><thead><tr><th>Usuario</th><th>Secciones</th><th>Estado</th><th></th></tr></thead><tbody>' +
+      ? '<table class="data-table compact usr-tabla"><thead><tr><th>Usuario</th><th>Puede usar</th><th>Estado</th><th></th></tr></thead><tbody>' +
         d.usuarios.map(u => {
           const yo = u.id === d.yo;
           const fijo = yo || (!vendedor && (u.rol === 'admin' || u.rol === 'vendedor'));
@@ -6535,7 +6565,7 @@
               '<span class="cell-sub">' + esc(u.email) + '</span>' +
               (u.rol ? '<span class="cell-sub">' + badge('proximo', u.rol === 'vendedor' ? 'Vendedor' : 'Dueño / administrador') + '</span>' : '') +
               (u.debeCambiar ? '<span class="cell-sub">' + badge('por-vencer', 'Con contraseña temporal') + '</span>' : '') + '</td>' +
-            '<td class="usr-secciones">' + esc(u.rol ? seccionesTexto(u.efectivos) : seccionesTexto(u.modulos || d.tope)) + '</td>' +
+            '<td class="usr-secciones">' + esc(u.rol === 'vendedor' ? 'Todo' : u.rol ? 'Todos los módulos de la empresa' : resumenPermisos(u.modulos, modulosDe(d.empresa))) + '</td>' +
             '<td>' + (u.suspendido ? badge('vencido', 'Suspendido') : badge('vigente', 'Activo')) +
               '<span class="cell-sub">Último ingreso: ' + esc(cuando(u.ultimoIngreso)) + '</span>' +
               (u.sesiones ? '<span class="cell-sub">' + esc(plural(u.sesiones, 'equipo con sesión', 'equipos con sesión')) + '</span>' : '') + '</td>' +
@@ -6553,13 +6583,48 @@
     await ui.showNotice('Correo: ' + email + '\nContraseña temporal: ' + clave + ' (copiada)\n\nDásela a la persona: al entrar la primera vez elegirá la suya. No se vuelve a mostrar.', titulo);
   }
 
-  function camposSecciones(disponibles, actuales){
-    const grupos = GRUPOS_SECCIONES.map(([g, vs]) => [g, vs.filter(v => disponibles.includes(v))]).filter(([, vs]) => vs.length);
-    const values = {};
-    grupos.forEach(([g, vs]) => { values['sec_' + g] = vs.filter(v => actuales.includes(v)); });
-    return { grupos, values, fields: grupos.map(([g, vs]) => ({ name:'sec_' + g, label:g, type:'checks', full:true, options: vs.map(v => ({ value:v, label:NOMBRE_SECCION(v) })) })) };
+  // Por cada módulo de la empresa: todo, elegir (pantallas y acciones) o
+  // sin acceso. actuales: lista de permisos o null (= todo).
+  const ACCESO_MODULO = [{ value:'todo', label:'Todo el módulo' }, { value:'elegir', label:'Elegir pantallas y permisos' }, { value:'no', label:'Sin acceso' }];
+  function camposPermisos(apps, actuales){
+    const fields = [], values = {};
+    apps.forEach(a => {
+      const m = MODULOS_APP[a], el = elementosModulo(a);
+      const tiene = actuales ? el.filter(x => actuales.includes(x)) : el;
+      values['acc_' + a] = !tiene.length ? 'no' : tiene.length === el.length ? 'todo' : 'elegir';
+      values['per_' + a] = tiene.length ? tiene : m.vistas.slice();
+      fields.push({ name:'acc_' + a, label:m.nombre, type:'select', options:ACCESO_MODULO, full:true });
+      fields.push({ name:'per_' + a, label:'Qué puede usar en ' + m.nombre, type:'checks', full:true, cls:'per-modulo',
+        options: m.vistas.map(v => ({ value:v, label:NOMBRE_PERMISO(v) })).concat((m.acciones || []).map(v => ({ value:v, label:PERMISOS_AP[v], desc:'Permiso' }))) });
+    });
+    fields.push({ name:'configuracion', label:'Puede entrar a Configuración (impresión, papel, apariencia...)', type:'checkbox', full:true });
+    values.configuracion = !actuales || actuales.includes('configuracion');
+    return { fields, values };
   }
-  const seccionesMarcadas = (grupos, v) => grupos.flatMap(([g]) => v['sec_' + g] || []);
+  function permisosElegidos(apps, v){
+    const lista = [];
+    apps.forEach(a => {
+      if (v['acc_' + a] === 'todo') lista.push(...elementosModulo(a));
+      else if (v['acc_' + a] === 'elegir') lista.push(...(v['per_' + a] || []));
+    });
+    if (v.configuracion) lista.push('configuracion');
+    return lista;
+  }
+  // Las casillas de un módulo solo se ven con "Elegir pantallas y permisos".
+  // El dueño tiene todo lo de los módulos: con él no se eligen permisos.
+  function mostrarElegir(form){
+    const rol = form.querySelector('[name="rol"]');
+    const dueno = !!rol && rol.value === 'admin';
+    form.querySelectorAll('select[name^="acc_"]').forEach(sel => {
+      sel.closest('.full').hidden = dueno;
+      const caja = form.querySelector('[name="per_' + sel.name.slice(4) + '"]');
+      if (caja) caja.closest('.full').hidden = dueno || sel.value !== 'elegir';
+    });
+    const conf = form.querySelector('[name="configuracion"]');
+    if (conf) conf.closest('.full').hidden = dueno;
+    const h = form.querySelector('.permisos-head');
+    if (h) h.hidden = dueno;
+  }
   const mismas = (a, b) => a.length === b.length && b.every(x => a.includes(x));
 
   function openUsuarioForm(id){
@@ -6567,24 +6632,27 @@
     if (!d) return;
     const u = id ? d.usuarios.find(x => x.id === id) : null;
     const vendedor = permisos.rol === 'vendedor';
-    // Lo que se puede dar: lo de la empresa (y, para el dueño, lo suyo).
-    const disponibles = d.tope || (vendedor ? TODAS_SECCIONES : SECCIONES_POR_DEFECTO);
-    const s = camposSecciones(disponibles, u && u.modulos ? u.modulos : disponibles);
+    const apps = modulosDe(d.empresa);
+    const tope = d.tope || [];
+    const p = camposPermisos(apps, u && u.modulos ? u.modulos : null);
     openForm({
       title: u ? 'Permisos de ' + (u.nombre || u.email) : 'Nuevo usuario',
       subtitle: u ? u.email : 'Entrará con su correo y una contraseña temporal que le darás.',
       fields: [
         { name:'nombre', label:'Nombre', placeholder:'Nombre y puesto', required:true },
         !u && { name:'email', label:'Correo', type:'email', required:true },
-        vendedor && { name:'rol', label:'Tipo', type:'select', options:[{ value:'', label:'Usuario' }, { value:'admin', label:'Dueño / administrador (crea usuarios)' }] },
-        { name:'_secciones', type:'heading', label:'Secciones que puede ver' },
-        ...s.fields
+        vendedor && { name:'rol', label:'Tipo', type:'select', options:[{ value:'', label:'Usuario' }, { value:'admin', label:'Dueño / administrador (todo lo de sus módulos)' }] },
+        { name:'_permisos', type:'heading', label:'Permisos por módulo', help: apps.length ? 'Solo aparecen los módulos de ' + (d.empresa ? d.empresa.nombre : 'la empresa') + '.' : 'Esta empresa no tiene módulos.' },
+        ...p.fields
       ].filter(Boolean),
-      values: Object.assign({ nombre: u ? u.nombre : '', email:'', rol: u ? u.rol : '' }, s.values),
+      values: Object.assign({ nombre: u ? u.nombre : '', email:'', rol: u ? u.rol : '' }, p.values),
+      afterRender: (form) => { const h = [...form.querySelectorAll('.form-heading')].pop(); if (h) h.classList.add('permisos-head'); mostrarElegir(form); },
+      onInput: (form, campo) => { if (campo === 'rol' || campo.startsWith('acc_')) mostrarElegir(form); },
       async onSave(v){
-        const marcadas = seccionesMarcadas(s.grupos, v);
-        if (!marcadas.length) return 'Marca al menos una sección.';
-        const datos = { nombre: v.nombre, modulos: mismas(marcadas, disponibles) ? null : marcadas };
+        const admin = vendedor && v.rol === 'admin';
+        const lista = permisosElegidos(apps, v);
+        if (!admin && !lista.some(x => x !== 'configuracion')) return 'Dale acceso al menos a un módulo.';
+        const datos = { nombre: v.nombre, modulos: admin || mismas(lista, tope) ? null : lista };
         if (vendedor) datos.rol = v.rol;
         if (usuariosCfg.empresaId) datos.empresaId = usuariosCfg.empresaId;
         const r = u ? await llamarAdmin('usuario-guardar', Object.assign({ id: u.id }, datos)) : await llamarAdmin('usuario-crear', Object.assign({ email: v.email }, datos));
@@ -6597,9 +6665,10 @@
     });
   }
 
+  const opcionesModulos = () => LISTA_MODULOS.map(a => ({ value:a, label:MODULOS_APP[a].nombre,
+    desc: MODULOS_APP[a].desc + (MODULOS_APP[a].requiere ? ' Incluye ' + MODULOS_APP[a].requiere.map(r => MODULOS_APP[r].nombre).join(', ') + '.' : '') }));
   function openEmpresaForm(id){
     const e = id ? (usuariosCfg.empresas || []).find(x => x.id === id) : null;
-    const s = camposSecciones(TODAS_SECCIONES, e && e.modulos ? e.modulos : SECCIONES_POR_DEFECTO);
     openForm({
       title: e ? 'Editar ' + e.nombre : 'Nueva empresa',
       subtitle: e ? '' : 'Se crea la cuenta del dueño con una contraseña temporal.',
@@ -6610,14 +6679,15 @@
         { name:'maxUsuarios', label:'Empleados que puede crear', type:'number', min:0, max:500, step:1 },
         { name:'maxEquipos', label:'Equipos a la vez (0 = sin límite)', type:'number', min:0, max:500, step:1 },
         { name:'notas', label:'Notas (plan, pago...)', full:true },
-        { name:'_secciones', type:'heading', label:'Secciones de la empresa' },
-        ...s.fields
+        { name:'_modulos', type:'heading', label:'Módulos', help:'Los apartados que verá esta empresa en su panel.' },
+        { name:'apps', label:'', type:'checks', full:true, cls:'mod-cards', options: opcionesModulos() }
       ].filter(Boolean),
-      values: Object.assign({ nombre: e ? e.nombre : '', maxUsuarios: e ? e.maxUsuarios : 3, maxEquipos: e ? e.maxEquipos || 0 : 0, notas: e ? e.notas : '' }, s.values),
+      values: { nombre: e ? e.nombre : '', maxUsuarios: e ? e.maxUsuarios : 3, maxEquipos: e ? e.maxEquipos || 0 : 0, notas: e ? e.notas : '',
+        apps: e ? modulosDe(e) : MODULOS_POR_DEFECTO.slice() },
       async onSave(v){
-        const marcadas = seccionesMarcadas(s.grupos, v);
-        if (!marcadas.length) return 'Marca al menos una sección.';
-        const datos = { nombre: v.nombre, modulos: mismas(marcadas, SECCIONES_POR_DEFECTO) ? null : marcadas, maxUsuarios: v.maxUsuarios || 0, maxEquipos: v.maxEquipos || 0, notas: v.notas || '' };
+        const apps = conRequeridos(v.apps);
+        if (!apps.length) return 'Elige al menos un módulo.';
+        const datos = { nombre: v.nombre, modulos: apps, maxUsuarios: v.maxUsuarios || 0, maxEquipos: v.maxEquipos || 0, notas: v.notas || '' };
         const r = e ? await llamarAdmin('empresa-guardar', Object.assign({ id: e.id }, datos)) : await llamarAdmin('empresa-crear', Object.assign({ email: v.email, nombreUsuario: v.nombreUsuario }, datos));
         if (!r || !r.ok) return errorCuenta(r);
         await cargarUsuarios();
@@ -6627,6 +6697,59 @@
       }
     });
   }
+
+  // ---------- Módulos (como "Aplicaciones" de Odoo) ----------
+  // El dueño ve los módulos de su empresa; el vendedor, el catálogo y, en
+  // una empresa, los activa o los quita.
+  function renderModulosCfg(){
+    const sec = $('cfgModulos');
+    if (!sec) return;
+    const vendedor = permisos.rol === 'vendedor';
+    sec.hidden = !permisos.rol || !window.rcCuenta;
+    if (sec.hidden) return;
+    const d = usuariosCfg.datos;
+    const enEmpresa = !vendedor || !!usuariosCfg.empresaId;
+    if (enEmpresa && !d) { $('cfgModulosLista').innerHTML = ''; $('cfgModulosDesc').textContent = ''; return; }
+    const activos = enEmpresa ? modulosDe(d.empresa) : null;
+    const usan = (a) => (usuariosCfg.empresas || []).filter(e => modulosDe(e).includes(a)).length;
+    $('cfgModulosDesc').textContent = !vendedor ? 'Los apartados que tiene tu empresa. Para agregar otro, pídelo a quien te vendió el programa.'
+      : enEmpresa ? 'Módulos de ' + d.empresa.nombre + ': actívalos o quítalos. Los datos se conservan aunque quites un módulo.'
+      : 'Los módulos del programa. Entra en una empresa ("Usuarios") para activarlos o quitarlos.';
+    $('cfgModulosLista').innerHTML = LISTA_MODULOS.map(a => {
+      const m = MODULOS_APP[a];
+      const activo = activos ? activos.includes(a) : null;
+      let pie;
+      if (activos === null) pie = '<span class="mod-estado">' + esc(usan(a) ? 'En ' + plural(usan(a), 'empresa', 'empresas') : 'Sin empresas') + '</span>';
+      else if (vendedor) pie = activo ? '<span class="mod-estado on">Activo</span><button type="button" class="btn-panel" data-act="mod-quitar" data-id="' + a + '">Quitar</button>'
+        : '<span class="mod-estado">No activo</span><button type="button" class="btn-brass" data-act="mod-activar" data-id="' + a + '">Activar</button>';
+      else pie = '<span class="mod-estado' + (activo ? ' on' : '') + '">' + (activo ? 'Activo' : 'No incluido') + '</span>';
+      return '<div class="mod-card' + (activo === false ? ' off' : '') + '" data-mod="' + a + '"><div class="mod-icono" data-mod="' + a + '">' + esc(m.nombre.charAt(0)) + '</div>' +
+        '<div class="mod-texto"><strong>' + esc(m.nombre) + '</strong><span>' + esc(m.desc) + '</span></div><div class="mod-pie">' + pie + '</div></div>';
+    }).join('');
+  }
+  async function cambiarModulos(apps){
+    const r = await llamarAdmin('empresa-guardar', { id: usuariosCfg.empresaId, modulos: apps });
+    if (!r || !r.ok) { await ui.showNotice(errorCuenta(r), 'Módulos'); return; }
+    usuariosCfg.empresas = null;
+    await cargarUsuarios();
+    mostrarGuardado('Módulos guardados. Se aplican al abrir el programa o al renovar la sesión.');
+  }
+  bindActions($('cfgModulos'), {
+    'mod-activar': (a) => {
+      const d = usuariosCfg.datos;
+      if (d) cambiarModulos(conRequeridos(modulosDe(d.empresa).concat(a)));
+    },
+    'mod-quitar': async (a) => {
+      const d = usuariosCfg.datos;
+      if (!d) return;
+      // Lo que necesita este módulo también se va (Alquileres se lleva Finanzas).
+      const quedan = modulosDe(d.empresa).filter(x => x !== a && !(MODULOS_APP[x].requiere || []).includes(a));
+      const tambien = modulosDe(d.empresa).filter(x => x !== a && !quedan.includes(x)).map(x => MODULOS_APP[x].nombre);
+      if (!(await ui.showConfirmDialog('Los usuarios de ' + d.empresa.nombre + ' dejarán de ver ' + MODULOS_APP[a].nombre +
+        (tambien.length ? ' (y ' + tambien.join(', ') + ', que lo necesita)' : '') + '. Sus datos se conservan. ¿Quitar el módulo?', 'Quitar módulo'))) return;
+      cambiarModulos(quedan);
+    }
+  });
 
   async function accionAdmin(accion, datos){
     const r = await llamarAdmin(accion, Object.assign(usuariosCfg.empresaId ? { empresaId: usuariosCfg.empresaId } : {}, datos));
@@ -6763,10 +6886,10 @@
     if (f.type === 'checks') {
       const marcados = new Set(Array.isArray(value) ? value : []);
       const opts = f.options || [];
-      return '<div class="' + (f.full ? 'full' : '') + '"><label>' + esc(f.label) + '</label>' +
+      return '<div class="' + (f.full ? 'full' : '') + '">' + (f.label ? '<label>' + esc(f.label) + '</label>' : '') +
         (opts.length
-          ? '<div class="check-list">' + opts.map((o, i) => '<label class="check-item"><input type="checkbox" name="' + f.name + '" id="' + id + '-' + i + '" value="' + esc(o.value) + '"' +
-              (marcados.has(o.value) ? ' checked' : '') + '> ' + esc(o.label) + '</label>').join('') + '</div>'
+          ? '<div class="check-list' + (f.cls ? ' ' + f.cls : '') + '">' + opts.map((o, i) => '<label class="check-item"' + (f.cls === 'mod-cards' ? ' data-mod="' + esc(o.value) + '"' : '') + '><input type="checkbox" name="' + f.name + '" id="' + id + '-' + i + '" value="' + esc(o.value) + '"' +
+              (marcados.has(o.value) ? ' checked' : '') + '> ' + (o.desc ? '<span class="check-text"><strong>' + esc(o.label) + '</strong><span class="check-desc">' + esc(o.desc) + '</span></span>' : esc(o.label)) + '</label>').join('') + '</div>'
           : '<div class="field-help">' + esc(f.empty || 'No hay opciones.') + '</div>') +
         (f.help ? '<div class="field-help">' + esc(f.help) + '</div>' : '') + '</div>';
     }

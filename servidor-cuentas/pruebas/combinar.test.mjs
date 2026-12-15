@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { combinar, igual } from '../src/sync.mjs';
-import { coleccionesPermitidas, modulosEfectivos } from '../src/modulos.mjs';
+import { coleccionesPermitidas, modulosEfectivos, limpiarApps, appsDe } from '../src/modulos.mjs';
 
 test('igual compara objetos sin importar el orden de las claves', () => {
   assert.ok(igual({ a: 1, b: [1, { c: 2 }] }, { b: [1, { c: 2 }], a: 1 }));
@@ -45,9 +45,20 @@ test('permisos por grupo de datos', () => {
   assert.deepEqual(coleccionesPermitidas(['casos']).sort(), ['_ajustes', 'casos', 'clientes', 'eventos']);
 });
 
-test('secciones efectivas: lo del usuario dentro de lo de su empresa', () => {
-  const empresa = { modulos: ['caja', 'inventario', 'configuracion'] };
-  assert.deepEqual(modulosEfectivos({ rol: '', modulos: ['caja', 'contratos'] }, empresa), ['caja']);
-  assert.deepEqual(modulosEfectivos({ rol: 'admin', modulos: null }, empresa), ['caja', 'inventario', 'configuracion']);
-  assert.equal(modulosEfectivos({ rol: '', modulos: null }, { modulos: null }), null, 'null = todas menos Autopartes');
+test('módulos de la empresa: con lo que requieren, y de listas antiguas de pantallas', () => {
+  assert.deepEqual(limpiarApps(['finanzas']), ['alquileres', 'finanzas'], 'Finanzas trae Alquileres');
+  assert.deepEqual(limpiarApps(['caja', 'inventario', 'configuracion']), ['autopartes'], 'pantallas -> su módulo');
+  assert.deepEqual(limpiarApps(['redactor', 'inventado']), ['redactor']);
+  assert.equal(limpiarApps(null), null);
+  assert.deepEqual(appsDe({ modulos: null }), ['alquileres', 'finanzas', 'legal', 'redactor'], 'sin lista: todo menos Autopartes');
+});
+
+test('permisos efectivos: los del usuario dentro de los módulos de su empresa', () => {
+  const tienda = { modulos: ['autopartes'] };
+  assert.deepEqual(modulosEfectivos({ rol: '', modulos: ['caja', 'contratos', 'ap-costos'] }, tienda), ['caja', 'ap-costos']);
+  const dueno = modulosEfectivos({ rol: 'admin', modulos: ['caja'] }, tienda);
+  assert.ok(dueno.includes('inventario') && dueno.includes('ap-tienda') && dueno.includes('configuracion') && !dueno.includes('contratos'), 'el dueño tiene todo lo de sus módulos');
+  const todo = modulosEfectivos({ rol: '', modulos: null }, { modulos: null });
+  assert.ok(todo.includes('contratos') && todo.includes('casos') && !todo.includes('caja'), 'sin lista: todo lo de sus módulos');
+  assert.ok(modulosEfectivos({ rol: 'vendedor' }, tienda).includes('contratos'), 'el vendedor lo tiene todo');
 });

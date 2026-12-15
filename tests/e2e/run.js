@@ -77,13 +77,23 @@ const firmarLicencia = (datos) => {
 // sincronización que guarda lo que recibe. Los pasos lo controlan con la
 // clave de licencia "__prueba" (ruta pública): caído, ver las llamadas...
 process.env.RC_CUENTAS_URL = 'http://cuentas.prueba';
+const APPS_SIM = {
+  alquileres: ['resumen', 'propietarios', 'edificios', 'unidades', 'inquilinos', 'contratos', 'mantenimiento'],
+  finanzas: ['cobros', 'gastos', 'liquidaciones', 'balance', 'reportes'],
+  legal: ['clientes', 'casos', 'agenda'],
+  autopartes: ['tablero', 'caja', 'ventas', 'apclientes', 'inventario', 'compras', 'proveedores',
+    'ap-descuentos', 'ap-precios', 'ap-credito', 'ap-anular', 'ap-devoluciones', 'ap-costos', 'ap-ajustes', 'ap-cuadre', 'ap-tienda'],
+  redactor: ['redactor']
+};
 const cuentasSim = {
-  empresa: { id: 'emp-prueba', nombre: 'Bufete de prueba', modulos: null, maxUsuarios: 2 },
+  // Módulos de la empresa (como en servidor-cuentas/src/modulos.mjs).
+  empresa: { id: 'emp-prueba', nombre: 'Bufete de prueba', modulos: ['legal', 'redactor'], maxUsuarios: 2, maxEquipos: 0, notas: '' },
   usuarios: [
     { id: 'u-red', email: 'redactor@prueba.do', nombre: 'Solo redactor', clave: 'clave-redactor', rol: '', modulos: ['redactor', 'configuracion'] },
     { id: 'u-comp', email: 'completo@prueba.do', nombre: 'Gestión completa', clave: 'clave-completo', rol: '', modulos: null },
     { id: 'u-lim', email: 'limitado@prueba.do', nombre: 'Legal', clave: 'clave-limitado', rol: '', modulos: ['casos', 'agenda', 'redactor', 'configuracion'] },
     { id: 'u-tienda', email: 'tienda@prueba.do', nombre: 'Caja', clave: 'clave-tienda', rol: '', modulos: ['tablero', 'caja', 'ventas', 'inventario', 'configuracion', 'ap-descuentos'] },
+    { id: 'u-vend', email: 'vendedor@prueba.do', nombre: 'Yo', clave: 'clave-vendedor', rol: 'vendedor', modulos: null },
     { id: 'u-adm', email: 'admin@prueba.do', nombre: 'Dueña', clave: 'clave-admin', rol: 'admin', modulos: ['clientes', 'casos', 'agenda', 'redactor', 'configuracion'] },
     { id: 'u-temp', email: 'nueva@prueba.do', nombre: 'Recepción', clave: 'temp-1234-abcd', rol: '', modulos: ['agenda', 'redactor'], debeCambiar: true },
     // Tokens que la app debe rechazar.
@@ -158,11 +168,21 @@ function atenderCuentas(ruta, cuerpo, auth) {
     return [200, { ok: true, rev: s.rev, mas: false, cambios }];
   }
   if (ruta === '/admin') {
-    if (yo.rol !== 'admin') return [200, { ok: false, reason: 'forbidden' }];
+    if (yo.rol !== 'admin' && yo.rol !== 'vendedor') return [200, { ok: false, reason: 'forbidden' }];
     const empleados = () => s.usuarios.filter(u => !u.rol && !u.token);
-    const tope = yo.modulos;
+    const tope = s.empresa.modulos.flatMap(a => APPS_SIM[a]).concat('configuracion');
+    const empresaPublica = () => ({ id: s.empresa.id, nombre: s.empresa.nombre, modulos: s.empresa.modulos.slice(), maxUsuarios: s.empresa.maxUsuarios,
+      maxEquipos: s.empresa.maxEquipos, notas: s.empresa.notas, suspendida: false });
+    if (yo.rol === 'vendedor' && cuerpo.accion === 'empresas-listar') {
+      return [200, { ok: true, empresas: [Object.assign(empresaPublica(), { usuarios: 3, registros: Object.keys(s.registros).length, ultimoIngreso: null })] }];
+    }
+    if (yo.rol === 'vendedor' && cuerpo.accion === 'empresa-guardar') {
+      if ('modulos' in cuerpo) s.empresa.modulos = cuerpo.modulos;
+      ['nombre', 'maxUsuarios', 'maxEquipos', 'notas'].forEach(k => { if (k in cuerpo) s.empresa[k] = cuerpo[k]; });
+      return [200, { ok: true, empresa: empresaPublica() }];
+    }
     if (cuerpo.accion === 'usuarios-listar') {
-      return [200, { ok: true, empresa: { id: s.empresa.id, nombre: s.empresa.nombre }, tope, maxUsuarios: s.empresa.maxUsuarios, yo: yo.id,
+      return [200, { ok: true, empresa: empresaPublica(), tope, maxUsuarios: s.empresa.maxUsuarios, yo: yo.id,
         usuarios: [yo].concat(empleados().filter(u => u.email === 'nueva@prueba.do' || u.creadoPorAdmin)).map(publicoUsuarioSim) }];
     }
     if (cuerpo.accion === 'usuario-crear') {

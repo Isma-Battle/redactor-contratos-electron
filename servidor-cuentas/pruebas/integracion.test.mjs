@@ -75,7 +75,9 @@ test('servidor de cuentas de punta a punta', { skip: !URL_BASE && 'sin PRUEBA_DA
     const lic = verificar(dueno.licencia);
     assert.equal(lic.d, 'pc-dueno');
     assert.equal(lic.r, 'admin');
-    assert.deepEqual(lic.m, ['tablero', 'caja', 'inventario', 'configuracion']);
+    // La licencia de la tienda da el módulo Autopartes; el dueño lo tiene completo.
+    assert.deepEqual(lic.m.filter(x => !x.startsWith('ap-')), ['tablero', 'caja', 'ventas', 'apclientes', 'inventario', 'compras', 'proveedores', 'configuracion']);
+    assert.ok(lic.m.includes('ap-costos'));
     assert.equal((await post('/cuenta/vincular-licencia', { licencia: 'TIENDA-1', email: 'otro@piston.do', clave: 'clave-segura-1', equipo: 'pc-dueno' })).reason, 'already_linked');
   });
   await t.test('un empleado entra en la empresa de su dueño', async () => {
@@ -110,7 +112,9 @@ test('servidor de cuentas de punta a punta', { skip: !URL_BASE && 'sin PRUEBA_DA
     assert.equal(l.usuarios.length, 2);
     const c = await post('/admin', { accion: 'usuario-crear', email: 'ana@piston.do', nombre: 'Ana', modulos: ['caja', 'contratos', 'ap-descuentos'] }, dueno.sesion);
     assert.equal(c.ok, true, JSON.stringify(c));
-    assert.deepEqual(c.usuario.modulos, ['caja'], 'no puede dar secciones que la empresa no tiene');
+    assert.deepEqual(c.usuario.modulos, ['caja', 'ap-descuentos'], 'no puede dar permisos fuera de los módulos de la empresa');
+    assert.deepEqual(l.empresa.modulos, ['autopartes']);
+    assert.ok(l.tope.includes('ap-anular') && !l.tope.includes('contratos'));
     temporal = c.claveTemporal;
     nuevo = c.usuario.id;
     assert.equal((await post('/admin', { accion: 'usuario-crear', email: 'tercero@piston.do' }, dueno.sesion)).reason, 'limit_reached');
@@ -179,6 +183,12 @@ test('servidor de cuentas de punta a punta', { skip: !URL_BASE && 'sin PRUEBA_DA
     assert.ok(!t2.cambios.some(x => x.id === 'inq1'), 'la tienda no ve los inquilinos de Sol');
     const l = await post('/admin', { accion: 'empresas-listar' }, v.sesion);
     assert.equal(l.empresas.length, 3);
+    assert.deepEqual(l.empresas.find(x => x.id === e.empresa.id).modulos, ['alquileres', 'finanzas', 'legal', 'redactor']);
+    // El vendedor activa módulos: Finanzas trae Alquileres.
+    const m = await post('/admin', { accion: 'empresa-guardar', id: e.empresa.id, modulos: ['finanzas', 'autopartes'] }, v.sesion);
+    assert.deepEqual(m.empresa.modulos, ['alquileres', 'finanzas', 'autopartes']);
+    const s2 = await post('/cuenta/sesion', {}, sol.sesion);
+    assert.ok(verificar(s2.licencia).m.includes('caja') && !verificar(s2.licencia).m.includes('casos'), 'los módulos nuevos llegan al renovar');
     const g = await post('/admin', { accion: 'empresa-guardar', id: e.empresa.id, suspendida: true }, v.sesion);
     assert.equal(g.empresa.suspendida, true);
     assert.equal((await post('/sync', { rev: 0, cambios: [] }, sol.sesion)).reason, 'disabled');

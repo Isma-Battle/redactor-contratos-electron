@@ -2075,33 +2075,43 @@
   $('#camGuardar').click(); await wait(700);
   check('con la nueva, abre con sus secciones', gateLic.classList.contains('gate-hidden') && navVisibles().join(',') === 'agenda,redactor');
 
-  // Administrador: crea y limita a sus empleados desde Configuración
+  // Dueña de la empresa: ve sus módulos y da permisos dentro de ellos
   await entrarCon('admin@prueba.do', 'clave-admin');
   $('.nav-item[data-view="configuracion"]').click(); await wait(600);
   const adminLista = () => $('#cfgUsuariosLista').textContent;
-  check('administradora: "Usuarios y permisos" con sus empleados', !$('#cfgUsuarios').hidden && adminLista().includes('Recepción') &&
-    adminLista().includes('nueva@prueba.do') && adminLista().includes('2 secciones: Agenda, Redactor') && $('#cfgUsuariosDesc').textContent.includes('Usuarios: 1 de 2'));
+  const tarjetaMod = (a) => $('#cfgModulosLista .mod-card[data-mod="' + a + '"]');
+  check('administradora: "Usuarios y permisos" con sus empleados y sus permisos por módulo', !$('#cfgUsuarios').hidden && adminLista().includes('Recepción') &&
+    adminLista().includes('nueva@prueba.do') && adminLista().includes('Legal: Agenda · Redactor de contratos') && $('#cfgUsuariosDesc').textContent.includes('Usuarios: 1 de 2'));
+  check('ve los módulos de su empresa (activos y no incluidos), sin poder activarlos', !$('#cfgModulos').hidden &&
+    tarjetaMod('legal').textContent.includes('Activo') && tarjetaMod('redactor').textContent.includes('Activo') &&
+    tarjetaMod('autopartes').classList.contains('off') && tarjetaMod('autopartes').textContent.includes('No incluido') && !$('#cfgModulos [data-act="mod-activar"]'));
   srv = await prueba();
   check('la petición va con su sesión', srv.llamadas.some(l => l.ruta === '/admin' && l.accion === 'usuarios-listar' && l.conSesion));
   $('#cfgUsuariosNuevo').click(); await wait(300);
-  const opcionesSec = [...document.querySelectorAll('#mgmtFormFields input[type="checkbox"][name^="sec_"]')].map(x => x.value);
-  check('nuevo usuario: solo puede dar las secciones que ella tiene', $('#mgmtFormTitle').textContent === 'Nuevo usuario' && opcionesSec.join(',') === 'clientes,casos,agenda,redactor,configuracion' && !$('#mf-rol'));
+  const accesos = [...document.querySelectorAll('#mgmtFormFields select[name^="acc_"]')].map(x => x.name);
+  check('nuevo usuario: permisos solo de los módulos de la empresa', $('#mgmtFormTitle').textContent === 'Nuevo usuario' && accesos.join(',') === 'acc_legal,acc_redactor' && !$('#mf-rol'));
+  const bloquePer = (a) => document.querySelector('#mgmtFormFields [name="per_' + a + '"]').closest('.full');
+  check('"Todo el módulo" por defecto, sin casillas a la vista', $('#mf-acc_legal').value === 'todo' && bloquePer('legal').hidden && $('#mf-configuracion').checked);
   set('mf-nombre', 'Abogada asociada');
   set('mf-email', 'abogada@prueba.do');
-  document.querySelectorAll('#mgmtFormFields input[name^="sec_"]').forEach(x => { x.checked = ['casos', 'redactor'].includes(x.value); });
+  $('#mf-acc_legal').value = 'elegir'; $('#mf-acc_legal').dispatchEvent(new Event('input', { bubbles:true })); await wait();
+  check('"Elegir pantallas y permisos" muestra las pantallas del módulo', !bloquePer('legal').hidden && bloquePer('legal').textContent.includes('Casos') && bloquePer('legal').textContent.includes('Agenda'));
+  document.querySelectorAll('#mgmtFormFields input[name="per_legal"]').forEach(x => { x.checked = x.value === 'casos'; });
   await submit(); await wait(600);
   srv = await prueba();
   const creada = srv.llamadas.find(l => l.accion === 'usuario-crear');
-  check('crea el usuario con esas secciones', !!creada && creada.nombre === 'Abogada asociada' && creada.email === 'abogada@prueba.do' && creada.modulos.join(',') === 'casos,redactor');
+  check('crea el usuario con esos permisos', !!creada && creada.nombre === 'Abogada asociada' && creada.email === 'abogada@prueba.do' && creada.modulos.join(',') === 'casos,redactor,configuracion');
   check('y muestra la contraseña temporal', (noticeText() || '').includes('tmp-aaaa-bbbb-cccc') && (noticeText() || '').includes('abogada@prueba.do'));
   await okNotice();
   check('el límite de usuarios desactiva "Nuevo usuario"', $('#cfgUsuariosNuevo').disabled && $('#cfgUsuariosDesc').textContent.includes('2 de 2'));
   document.querySelector('#cfgUsuariosLista [data-act="usr-editar"][data-id="u-temp"]').click(); await wait(300);
-  document.querySelectorAll('#mgmtFormFields input[name^="sec_"]').forEach(x => { x.checked = x.value === 'agenda'; });
+  check('editar: muestra lo que tiene por módulo', $('#mf-acc_legal').value === 'elegir' && $('#mf-acc_redactor').value === 'todo' && !$('#mf-configuracion').checked &&
+    [...document.querySelectorAll('#mgmtFormFields input[name="per_legal"]:checked')].map(x => x.value).join(',') === 'agenda');
+  $('#mf-acc_redactor').value = 'no';
   await submit(); await wait(600);
   srv = await prueba();
   const permisosGuardados = srv.llamadas.find(l => l.accion === 'usuario-guardar');
-  check('cambiar los permisos de un empleado', !!permisosGuardados && permisosGuardados.id === 'u-temp' && permisosGuardados.modulos.join(',') === 'agenda' && adminLista().includes('1 sección: Agenda'));
+  check('quitarle un módulo a un empleado', !!permisosGuardados && permisosGuardados.id === 'u-temp' && permisosGuardados.modulos.join(',') === 'agenda' && adminLista().includes('Legal: Agenda') && !adminLista().includes('Legal: Agenda · Redactor'));
   await okNotice();
   document.querySelector('#cfgUsuariosLista [data-act="usr-suspender"][data-id="u-temp"]').click(); await wait(200);
   await okNotice(); await wait(500);
@@ -2109,7 +2119,39 @@
   check('suspender a un empleado', srv.llamadas.some(l => l.accion === 'usuario-guardar' && l.suspendido === true) && adminLista().includes('Suspendido') &&
     document.querySelector('#cfgUsuariosLista [data-act="usr-suspender"][data-id="u-temp"]').textContent === 'Reactivar');
 
+  // Vendedor: elige los módulos de cada empresa (como las aplicaciones de Odoo)
+  await entrarCon('vendedor@prueba.do', 'clave-vendedor');
+  $('.nav-item[data-view="configuracion"]').click(); await wait(700);
+  check('vendedor: lista de empresas con sus módulos', adminLista().includes('Bufete de prueba') && $('#cfgUsuariosLista .mod-chip[data-mod="legal"]') && !$('#cfgUsuariosLista .mod-chip[data-mod="autopartes"]'));
+  check('y el catálogo de módulos con cuántas empresas usan cada uno', tarjetaMod('legal').textContent.includes('En 1 empresa') && tarjetaMod('autopartes').textContent.includes('Sin empresas'));
+  document.querySelector('#cfgUsuariosLista [data-act="usr-empresa"]').click(); await wait(700);
+  check('dentro de la empresa: activar o quitar cada módulo', !!document.querySelector('#cfgModulos [data-act="mod-activar"][data-id="autopartes"]') &&
+    !!document.querySelector('#cfgModulos [data-act="mod-quitar"][data-id="legal"]'));
+  document.querySelector('#cfgModulos [data-act="mod-activar"][data-id="finanzas"]').click(); await wait(700);
+  srv = await prueba();
+  check('activar Finanzas trae también Alquileres', srv.llamadas.filter(l => l.accion === 'empresa-guardar').pop().modulos.join(',') === 'alquileres,finanzas,legal,redactor' &&
+    tarjetaMod('alquileres').textContent.includes('Activo') && tarjetaMod('finanzas').textContent.includes('Activo'));
+  await okNotice();
+  document.querySelector('#cfgModulos [data-act="mod-quitar"][data-id="alquileres"]').click(); await wait(200);
+  check('quitar Alquileres avisa que también se va Finanzas', (noticeText() || '').includes('Finanzas'));
+  await okNotice(); await wait(700);
+  srv = await prueba();
+  check('y quedan los demás', srv.llamadas.filter(l => l.accion === 'empresa-guardar').pop().modulos.join(',') === 'legal,redactor' && tarjetaMod('finanzas').classList.contains('off'));
+  await okNotice();
+  document.querySelector('#cfgUsuariosLista [data-act="usr-volver"]').click(); await wait(700);
+  document.querySelector('#cfgUsuariosLista [data-act="emp-editar"]').click(); await wait(300);
+  const tarjetasForm = [...document.querySelectorAll('#mgmtFormFields .mod-cards .check-item')];
+  check('editar la empresa: módulos como tarjetas con su descripción', tarjetasForm.length === 5 && tarjetasForm[3].textContent.includes('Caja táctil') &&
+    [...document.querySelectorAll('#mgmtFormFields input[name="apps"]:checked')].map(x => x.value).join(',') === 'legal,redactor');
+  document.querySelector('#mgmtFormFields input[name="apps"][value="autopartes"]').checked = true;
+  await submit(); await wait(600);
+  srv = await prueba();
+  check('guardar la empresa con Autopartes', srv.llamadas.filter(l => l.accion === 'empresa-guardar').pop().modulos.join(',') === 'legal,autopartes,redactor' &&
+    !!$('#cfgUsuariosLista .mod-chip[data-mod="autopartes"]'));
+  await okNotice();
+
   // Le quitan el acceso: al renovar la sesión se cierra el programa
+  await entrarCon('admin@prueba.do', 'clave-admin');
   await prueba({ suspender:'admin@prueba.do' });
   await window.rcCuentaRenovar(); await wait(300);
   check('cuenta suspendida: vuelve a la puerta y lo dice', !gateLic.classList.contains('gate-hidden') && !$('#gateEntrar').hidden && /suspendid|desactivad|acceso/i.test(estadoLic()));
