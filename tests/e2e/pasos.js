@@ -14,7 +14,7 @@
 
   check('arranca en Resumen', document.body.dataset.activeView === 'resumen' && !$('[data-view="resumen"].view').hidden);
   check('acciones del redactor ocultas fuera del redactor', $('#btnSaveNow').offsetParent === null);
-  check('menú lateral visible con 17 vistas', document.querySelectorAll('.nav-item[data-view]').length === 17);
+  check('menú lateral visible con 21 vistas', document.querySelectorAll('.nav-item[data-view]').length === 21);
   // Redactor sin documento: pantalla de inicio en lugar de una página vacía
   $('.nav-item[data-view="redactor"]').click(); await wait();
   check('redactor sin documento: pantalla de inicio con 3 opciones', !$('#rdEmpty').hidden && $('#editor').hidden && document.querySelectorAll('[data-rd-start]').length === 3);
@@ -1744,14 +1744,101 @@
   check('Esc sale del recorrido', capaTour.hidden);
   check('pantallas sin párrafos de explicación', [...document.querySelectorAll('.view:not([data-view="configuracion"]) .mgmt-head p')].length === 0);
 
+  // ---------- Autopartes: proveedores, inventario, compras y ventas ----------
+  const todasLasVistas = [...document.querySelectorAll('.nav-item[data-view]')].map(b => b.dataset.view);
+  check('sin licencia de tienda, Autopartes no se ve', $('.nav-item[data-view="inventario"]').hidden && !$('.nav-item[data-view="resumen"]').hidden);
+  document.dispatchEvent(new CustomEvent('rc-plan', { detail:{ plan:'completo', modulos: todasLasVistas, rol:'' } })); await wait();
+  check('con Autopartes en sus secciones, se ve', !$('.nav-item[data-view="inventario"]').hidden);
+  const num2 = (n) => Number(n).toLocaleString(undefined, { minimumFractionDigits:2, maximumFractionDigits:2 });
+  const stockDe = (codigo) => { const fila = [...document.querySelectorAll('#tableProductos tbody tr')].find(tr => tr.children[0].textContent === codigo); return fila ? fila.children[4].firstChild.textContent : null; };
+  const filaDe = (codigo) => [...document.querySelectorAll('#tableProductos tbody tr')].find(tr => tr.children[0].textContent === codigo);
+  $('.nav-item[data-view="proveedores"]').click(); await wait();
+  check('Autopartes: Proveedores vacío, ofrece crear', $('#tableProveedores').textContent.includes('Todavía no hay proveedores'));
+  $('[data-view="proveedores"] [data-ap-new="proveedor"]').click(); await wait();
+  set('mf-nombre', 'Repuestos del Caribe SRL'); set('mf-telefono', '809-555-0101');
+  await submit();
+  check('proveedor guardado', $('#tableProveedores').textContent.includes('Repuestos del Caribe SRL'));
+  $('.nav-item[data-view="inventario"]').click(); await wait();
+  $('[data-view="inventario"] [data-ap-new="producto"]').click(); await wait();
+  set('mf-codigo', 'FIL-0231'); set('mf-nombre', 'Filtro de aceite'); set('mf-marca', 'Bosch'); set('mf-vehiculos', 'Toyota Corolla 2009-2013');
+  set('mf-costo', '150'); set('mf-precio', '295'); set('mf-stock', '2'); set('mf-stockMinimo', '3');
+  await submit();
+  check('producto en el inventario, con existencia baja', $('#tableProductos').textContent.includes('Filtro de aceite') && stockDe('FIL-0231') === '2 · baja' && $('[data-count="stockBajo"]').textContent === '1');
+  $('[data-view="inventario"] [data-ap-new="producto"]').click(); await wait();
+  set('mf-codigo', 'FIL-0231'); set('mf-nombre', 'Otro filtro'); set('mf-precio', '10');
+  await submit();
+  check('no repite códigos', (noticeText() || '').includes('ya es de "Filtro de aceite"'));
+  await okNotice();
+  set('mf-codigo', 'BAT-12'); set('mf-nombre', 'Batería 12V 45Ah'); set('mf-precio', '5000'); set('mf-stock', '0');
+  $('#mf-itbis').checked = false;
+  await submit();
+  check('producto agotado y exento', stockDe('BAT-12').includes('Agotado') && $('[data-count="stockBajo"]').textContent === '2' && $('#invStats').textContent.includes('Existencia baja'));
+
+  // Compra: suma a la existencia y actualiza el costo
+  $('.nav-item[data-view="compras"]').click(); await wait();
+  $('[data-view="compras"] [data-ap-new="compra"]').click(); await wait();
+  check('nueva compra abierta', $('#compraOverlay').classList.contains('show'));
+  set('compraBuscar', 'fil-0231'); $('#compraBuscar').dispatchEvent(new KeyboardEvent('keydown', { key:'Enter', bubbles:true })); await wait();
+  check('el código exacto agrega el producto a la compra', $('#compraLineas').textContent.includes('Filtro de aceite'));
+  $('#compraProveedor').value = [...$('#compraProveedor').options].find(o => o.value).value;
+  const cantCompra = $('#compraLineas [data-campo="cantidad"]');
+  cantCompra.value = '10'; cantCompra.dispatchEvent(new Event('input', { bubbles:true })); cantCompra.dispatchEvent(new Event('change', { bubbles:true }));
+  const costoCompra = $('#compraLineas [data-campo="costo"]');
+  costoCompra.value = '160'; costoCompra.dispatchEvent(new Event('input', { bubbles:true })); costoCompra.dispatchEvent(new Event('change', { bubbles:true }));
+  set('compraFactura', 'B0100000123');
+  $('#compraGuardar').click(); await wait(300);
+  check('compra registrada con su total', !$('#compraOverlay').classList.contains('show') && $('#tableCompras').textContent.includes('Repuestos del Caribe SRL') && $('#tableCompras').textContent.includes(num2(1600)));
+  $('.nav-item[data-view="inventario"]').click(); await wait();
+  check('la compra suma a la existencia y cambia el costo', stockDe('FIL-0231') === '12' && $('#tableProductos').textContent.includes(num2(160)) && $('[data-count="stockBajo"]').textContent === '1');
+
+  // Venta: ITBIS incluido en el precio, descuenta la existencia y factura
+  check('"Vender" desactivado si está agotado', filaDe('BAT-12').querySelector('[data-act="ap-vender"]').disabled);
+  filaDe('FIL-0231').querySelector('[data-act="ap-vender"]').click(); await wait();
+  check('"Vender" lleva al punto de venta con el producto', document.body.dataset.activeView === 'ventas' && $('#posCarrito').textContent.includes('Filtro de aceite'));
+  set('posBuscar', 'FIL-0231'); $('#posBuscar').dispatchEvent(new KeyboardEvent('keydown', { key:'Enter', bubbles:true })); await wait();
+  check('volver a escanear suma la cantidad', $('#posCarrito [data-campo="cantidad"]').value === '2');
+  check('total con ITBIS incluido', $('#posTotales').textContent.includes(num2(590)) && $('#posTotales').textContent.includes(num2(90)) && $('#posTotales').textContent.includes(num2(500)));
+  set('posBuscar', 'bateria'); await wait();
+  check('la búsqueda muestra los agotados', $('#posResultados').textContent.includes('Agotado'));
+  set('posBuscar', '');
+  set('posCliente', 'Juan Pérez');
+  $('#posCobrar').click(); await wait(500);
+  check('venta registrada y el punto de venta vacío', $('#tableVentas').textContent.includes('000001') && $('#tableVentas').textContent.includes('Juan Pérez') && $('#posCarrito').textContent.includes('Agrega productos') && $('#ventasStats').textContent.includes(num2(590)));
+  $('.nav-item[data-view="inventario"]').click(); await wait();
+  check('la venta descuenta la existencia', stockDe('FIL-0231') === '10');
+  filaDe('FIL-0231').querySelector('[data-act="ap-movimientos"]').click(); await wait();
+  check('movimientos del producto: compra y venta', $('#mgmtFormFields').textContent.includes('Compra No. 1') && $('#mgmtFormFields').textContent.includes('Factura No. 1') && $('#mgmtFormFields').textContent.includes('-2'));
+  $('#mgmtFormCancel').click(); await wait();
+  $('.nav-item[data-view="ventas"]').click(); await wait();
+  document.querySelector('#tableVentas [data-act="ap-anular-venta"]').click(); await wait();
+  check('anular pide confirmación', (noticeText() || '').includes('vuelven al inventario'));
+  await okNotice(); await wait(300);
+  check('factura anulada', $('#tableVentas').textContent.includes('Anulada'));
+  $('.nav-item[data-view="inventario"]').click(); await wait();
+  check('anular devuelve la existencia', stockDe('FIL-0231') === '12');
+  document.dispatchEvent(new KeyboardEvent('keydown', { key:'k', ctrlKey:true, bubbles:true })); await wait();
+  set('buscarInput', 'corolla'); await wait();
+  check('la búsqueda global encuentra piezas por vehículo', $('#buscarResultados').textContent.includes('Producto') && $('#buscarResultados').textContent.includes('Filtro de aceite'));
+  document.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', bubbles:true })); await wait();
+  $('#buscarOverlay').classList.remove('show');
+  document.dispatchEvent(new CustomEvent('rc-plan', { detail:{ plan:'completo' } })); await wait();
+  $('.nav-item[data-view="resumen"]').click(); await wait();
+
   // ---------- Licencia: plan "solo redactor" y "completo" ----------
   const gateLic = $('#licenseGate');
   const fetchReal = window.fetch;
   let respuestaLic = null;
+  let vpsCaido = null; // null = responde; 'red' = sin conexión; 502 = Caddy sin el contenedor
+  let respaldoLic = null;
+  const urlsLic = [];
   window.fetch = async (url, opts) => {
-    if (!String(url).includes('workers.dev')) return fetchReal(url, opts);
+    if (!/workers\.dev|sslip\.io/.test(String(url))) return fetchReal(url, opts);
+    urlsLic.push(String(url));
     if (respuestaLic === 'sin-red') throw new TypeError('Failed to fetch');
-    return { json: async () => respuestaLic };
+    if (String(url).includes('sslip.io') && vpsCaido === 'red') throw new TypeError('Failed to fetch');
+    if (String(url).includes('sslip.io') && vpsCaido) return { status: vpsCaido, json: async () => { throw new SyntaxError('no es JSON'); } };
+    if (String(url).includes('workers.dev') && respaldoLic) return { status: 200, json: async () => respaldoLic };
+    return { status: 200, json: async () => respuestaLic };
   };
   localStorage.setItem('rc_device_id', 'equipo-prueba');
   const activarLic = async (clave, resp) => {
@@ -1805,9 +1892,24 @@
   await activarLic('CLAVE-RED', 'sin-red');
   check('sin conexión, con token de más de 12 horas: no abre', !gateLic.classList.contains('gate-hidden') && estadoLic().startsWith('No se pudo conectar'));
 
+  // Servidor principal (VPS) y respaldo (Cloudflare)
+  urlsLic.length = 0;
+  await activarLic('CLAVE-COMP', { ok:true, token: window.__TOKENS.completo });
+  check('la licencia se verifica en el VPS', urlsLic.length === 1 && urlsLic[0].includes('sslip.io'));
+  vpsCaido = 'red'; urlsLic.length = 0;
+  await activarLic('CLAVE-COMP', { ok:true, token: window.__TOKENS.completo });
+  check('VPS sin conexión: se verifica con Cloudflare', gateLic.classList.contains('gate-hidden') && urlsLic.join(',').includes('workers.dev') && estadoLic() === 'Licencia verificada.');
+  vpsCaido = 502;
+  await activarLic('CLAVE-COMP', { ok:true, token: window.__TOKENS.completo });
+  check('VPS con error 502: también usa Cloudflare', gateLic.classList.contains('gate-hidden') && estadoLic() === 'Licencia verificada.');
+  respaldoLic = { ok:false, reason:'invalid_key' };
+  await activarLic('CLAVE-COMP', 'x');
+  check('VPS caído y Cloudflare no conoce la clave: no la borra, usa el último token', localStorage.getItem('rc_license_key') === 'CLAVE-COMP' && !estadoLic().includes('no existe'));
+  vpsCaido = null; respaldoLic = null;
+
   // Licencia completa: vuelve todo
   await activarLic('CLAVE-COMP', { ok:true, plan:'completo', token: window.__TOKENS.completo });
-  check('licencia "completa": todo el menú', gateLic.classList.contains('gate-hidden') && document.body.dataset.plan === 'completo' && navVisibles().length === 17 && $('#btnBuscar').offsetParent !== null);
+  check('licencia "completa": todo el menú', gateLic.classList.contains('gate-hidden') && document.body.dataset.plan === 'completo' && navVisibles().length === 17 && !navVisibles().includes('inventario') && $('#btnBuscar').offsetParent !== null);
   $('.nav-item[data-view="cobros"]').click(); await wait();
   check('y se puede entrar a la gestión', document.body.dataset.activeView === 'cobros');
 
@@ -1829,11 +1931,24 @@
   check('la ayuda ofrece solo sus secciones', [...document.querySelectorAll('.tour-menu-grid [data-tour]')].filter(b => !b.hidden).map(b => b.dataset.tour).join(',') === 'general,casos,agenda,redactor');
   document.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', bubbles:true })); await wait();
 
+  // Licencia solo de Autopartes (una tienda de repuestos)
+  await activarLic('CLAVE-TIENDA', { ok:true, token: window.__TOKENS.tienda });
+  check('licencia de tienda: solo Autopartes y Configuración', navVisibles().join(',') === 'inventario,ventas,compras,proveedores,configuracion' &&
+    ['inventario', 'configuracion'].includes(document.body.dataset.activeView) && [...document.querySelectorAll('.side-nav .nav-label')].filter(l => !l.hidden).map(l => l.textContent).join(',') === 'Autopartes');
+  check('el menú dice "Autopartes"', $('.side-nav .brand .sub').textContent === 'Autopartes');
+  document.dispatchEvent(new KeyboardEvent('keydown', { key:'k', ctrlKey:true, bubbles:true })); await wait();
+  $('#buscarInput').value = 'a'; $('#buscarInput').dispatchEvent(new Event('input', { bubbles:true })); await wait();
+  check('su búsqueda no trae datos de alquileres', !$('#buscarOverlay').textContent.match(/Inquilino|Edificio|Apartamento|Recibo|Propietario|Caso/));
+  document.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', bubbles:true })); await wait();
+  $('#buscarOverlay').classList.remove('show');
+  await activarLic('CLAVE-LIM', { ok:true, token: window.__TOKENS.limitado });
+  check('otra licencia: vuelve el subtítulo', $('.side-nav .brand .sub').textContent !== 'Autopartes');
+
   // Administrador: crea y limita a sus empleados desde Configuración
   const llamadasAdmin = [];
   let usuariosSrv = [{ clave:'RH-AAAA-BBBB-CCCC', nombre:'Recepción', modulos:['agenda', 'redactor'], rol:'', owner:'CLAVE-ADM', maxUsuarios:null, usuarios:0, activada:true, activadaEl:'2026-11-01T10:00:00Z', suspendida:false }];
   window.fetch = async (url, opts) => {
-    if (!String(url).includes('workers.dev')) return fetchReal(url, opts);
+    if (!/workers\.dev|sslip\.io/.test(String(url))) return fetchReal(url, opts);
     const body = JSON.parse(opts.body);
     if (!body.accion) return { json: async () => respuestaLic };
     llamadasAdmin.push(body);

@@ -136,7 +136,8 @@
 
   // ---------- Datos ----------
   const LOCAL_KEY = 'renthouse.datos.v1';
-  const COLLECTIONS = ['propietarios', 'edificios', 'unidades', 'inquilinos', 'contratos', 'pagos', 'gastos', 'liquidaciones', 'casos', 'eventos', 'reparaciones', 'actas', 'clientes'];
+  const COLLECTIONS = ['propietarios', 'edificios', 'unidades', 'inquilinos', 'contratos', 'pagos', 'gastos', 'liquidaciones', 'casos', 'eventos', 'reparaciones', 'actas', 'clientes',
+    'productos', 'ventas', 'compras', 'proveedores'];
   // Las que debe traer cualquier respaldo; pagos y gastos se añadieron
   // después, así que un respaldo anterior puede no tenerlas.
   const REQUIRED_COLLECTIONS = ['edificios', 'unidades', 'inquilinos', 'contratos'];
@@ -145,7 +146,8 @@
   // para no reemplazar el archivo con una base vacía.
   let loadFailed = false;
 
-  function emptyDb(){ return { version:1, propietarios:[], edificios:[], unidades:[], inquilinos:[], contratos:[], pagos:[], gastos:[], liquidaciones:[], casos:[], eventos:[], reparaciones:[], actas:[], clientes:[], ajustes:{} }; }
+  function emptyDb(){ return { version:1, propietarios:[], edificios:[], unidades:[], inquilinos:[], contratos:[], pagos:[], gastos:[], liquidaciones:[], casos:[], eventos:[], reparaciones:[], actas:[], clientes:[],
+    productos:[], ventas:[], compras:[], proveedores:[], ajustes:{} }; }
 
   // Configuración guardada con los datos (db.ajustes): datos del despacho y
   // valores que se proponen al crear registros. Lo que no esté configurado
@@ -704,10 +706,12 @@
     inquilinos:'Inquilinos', contratos:'Contratos', mantenimiento:'Mantenimiento',
     cobros:'Cobros', gastos:'Gastos', liquidaciones:'Liquidaciones', balance:'Balance', reportes:'Reportes',
     casos:'Casos', clientes:'Clientes', agenda:'Agenda',
+    inventario:'Inventario', ventas:'Ventas', compras:'Compras', proveedores:'Proveedores',
     configuracion:'Configuración',
     redactor:'Redactor de contratos'
   };
   let activeView = 'resumen';
+  const vistasExtra = {}, contadoresExtra = {}, buscadoresExtra = [], hojasExcelExtra = [];
   const navItems = document.querySelectorAll('.nav-item[data-view]');
 
   // Permisos de la licencia (los decide la pantalla de licencia con
@@ -716,6 +720,9 @@
   // "admin"). Con solo el redactor y Configuración funciona como el plan
   // "redactor": sin búsqueda ni los ajustes de gestión.
   const VISTAS_PLAN_REDACTOR = ['redactor', 'configuracion'];
+  // Autopartes se da aparte: una licencia con "todas las secciones" (sin
+  // lista) no la ve, salvo el vendedor.
+  const SECCIONES_APARTE = ['inventario', 'ventas', 'compras', 'proveedores'];
   function normalizarPermisos(d){
     const o = typeof d === 'string' ? { plan: d } : (d || {});
     let modulos = Array.isArray(o.modulos) ? o.modulos.filter(v => VIEW_TITLES[v]) : null;
@@ -723,7 +730,10 @@
     return { modulos: modulos && modulos.length ? modulos : null, rol: o.rol === 'vendedor' || o.rol === 'admin' ? o.rol : '' };
   }
   let permisos = normalizarPermisos(window.rcPermisos || window.rcPlan);
-  function vistaPermitida(v){ return !permisos.modulos || permisos.modulos.includes(v); }
+  function vistaPermitida(v){
+    if (!permisos.modulos) return permisos.rol === 'vendedor' || !SECCIONES_APARTE.includes(v);
+    return permisos.modulos.includes(v);
+  }
   window.rcVistaPermitida = vistaPermitida;
   function soloRedactor(){ return !!permisos.modulos && permisos.modulos.every(v => VISTAS_PLAN_REDACTOR.includes(v)); }
   // A dónde ir cuando la vista pedida no está permitida.
@@ -820,6 +830,7 @@
     else if (activeView === 'clientes') renderClientes();
     else if (activeView === 'mantenimiento') renderMantenimiento();
     else if (activeView === 'agenda') renderAgenda();
+    else if (vistasExtra[activeView]) vistasExtra[activeView]();
     if (tenantDetailId) renderTenantDetail();
     if (casoId) renderCasoDetalle();
     updateLinkBar();
@@ -833,7 +844,8 @@
         : key === 'casosAbiertos' ? db.casos.filter(casoAbierto).length
         : key === 'agendaPendiente' ? pendientesHoy().length
         : key === 'liquidacionesPendientes' ? liquidacionesDelMes(addMonthsP(monthOf(todayStr()), -1)).filter(liqPendiente).length
-        : db[key].length;
+        : contadoresExtra[key] ? contadoresExtra[key]()
+        : (db[key] || []).length;
       el.textContent = n ? String(n) : '';
     });
   }
@@ -4169,6 +4181,7 @@
           return [ev.fecha, ev.hora, tipoEventoLabel(ev.tipo), ev.titulo, k ? casoTitulo(k) : '', ev.lugar, ev.hecho ? 'Sí' : 'No'];
         }) }
     ];
+    hojasExcelExtra.forEach(fn => { try { sheets.push(...fn(enAnio)); } catch (err) { /* no crítico */ } });
     const result = await window.rcExport.xlsx('RentHouse ' + (anio || 'completo') + ' ' + todayStr() + '.xlsx', sheets);
     const status = $('repExportStatus');
     if (result.canceled) return;
@@ -4955,7 +4968,8 @@
       const pg = db.pagos.find(x => Number(x.numero) === n);
       if (pg) out.push({ tipo:'Recibo', titulo:'Recibo No. ' + String(n).padStart(5, '0'), sub:fmtDate(pg.fecha) + ' · ' + fmtMoney(pg.monto, pg.moneda), abrir: () => openPagoForm(pg.id) });
     }
-    const VISTA_DE = { Inquilino:'inquilinos', Propietario:'propietarios', Cliente:'clientes', Edificio:'edificios', Apartamento:'unidades', Contrato:'contratos', Caso:'casos', Recibo:'cobros' };
+    buscadoresExtra.forEach(fn => { try { fn(coincide, out, q); } catch (err) { /* no crítico */ } });
+    const VISTA_DE = { Producto:'inventario', Venta:'ventas', Proveedor:'proveedores', Inquilino:'inquilinos', Propietario:'propietarios', Cliente:'clientes', Edificio:'edificios', Apartamento:'unidades', Contrato:'contratos', Caso:'casos', Recibo:'cobros' };
     return out.filter(x => vistaPermitida(VISTA_DE[x.tipo])).slice(0, 40);
   }
 
@@ -6414,10 +6428,13 @@
     ['Gestión', ['resumen', 'propietarios', 'edificios', 'unidades', 'inquilinos', 'contratos', 'mantenimiento']],
     ['Finanzas', ['cobros', 'gastos', 'liquidaciones', 'balance', 'reportes']],
     ['Legal', ['clientes', 'casos', 'agenda']],
+    ['Autopartes', ['inventario', 'ventas', 'compras', 'proveedores']],
     ['Documentos', ['redactor']],
     ['Sistema', ['configuracion']]
   ];
   const TODAS_SECCIONES = GRUPOS_SECCIONES.flatMap(g => g[1]);
+  // Lo que significa una clave sin lista de secciones.
+  const SECCIONES_POR_DEFECTO = TODAS_SECCIONES.filter(v => !SECCIONES_APARTE.includes(v));
   const NOMBRE_SECCION = (v) => v === 'redactor' ? 'Redactor' : VIEW_TITLES[v];
   const ERRORES_LICENCIA = { 'sin-conexion':'No hay conexión con el servidor de licencias.', forbidden:'Esta licencia no puede administrar claves.',
     limit_reached:'Ya creaste todos los usuarios que permite tu licencia.', bad_request:'El servidor no entendió la solicitud.' };
@@ -6433,7 +6450,7 @@
   }
 
   function seccionesTexto(m){
-    if (!m) return 'Todas las secciones';
+    if (!m) return 'Todas menos Autopartes';
     if (TODAS_SECCIONES.every(v => m.includes(v))) return 'Todas las secciones';
     return plural(m.length, 'sección', 'secciones') + ': ' + m.map(NOMBRE_SECCION).join(', ');
   }
@@ -6479,7 +6496,7 @@
     const vendedor = permisos.rol === 'vendedor';
     // Un administrador solo reparte las secciones que él tiene.
     const disponibles = d.modulos || TODAS_SECCIONES;
-    const actuales = u ? (u.modulos || disponibles) : disponibles;
+    const actuales = u && u.modulos ? u.modulos : vendedor ? SECCIONES_POR_DEFECTO : disponibles;
     const grupos = GRUPOS_SECCIONES.map(([g, vs]) => [g, vs.filter(v => disponibles.includes(v))]).filter(([, vs]) => vs.length);
     const values = { nombre: u ? u.nombre : '', rol: u ? u.rol : '', maxUsuarios: u && u.maxUsuarios != null ? u.maxUsuarios : 5 };
     grupos.forEach(([g, vs]) => { values['sec_' + g] = vs.filter(v => actuales.includes(v)); });
@@ -6499,7 +6516,7 @@
       async onSave(v){
         const modulos = grupos.flatMap(([g]) => v['sec_' + g] || []);
         if (!modulos.length) return 'Marca al menos una sección.';
-        const datos = { nombre: v.nombre, modulos: vendedor && TODAS_SECCIONES.every(x => modulos.includes(x)) ? null : modulos };
+        const datos = { nombre: v.nombre, modulos: vendedor && modulos.length === SECCIONES_POR_DEFECTO.length && SECCIONES_POR_DEFECTO.every(x => modulos.includes(x)) ? null : modulos };
         if (vendedor) Object.assign(datos, { rol: v.rol, maxUsuarios: v.maxUsuarios || 0 });
         const r = await window.rcLicenciaAdmin.llamar(u ? 'admin-guardar' : 'admin-crear', u ? Object.assign({ clave: u.clave }, datos) : datos);
         if (!r || !r.ok) return ERRORES_LICENCIA[r && r.reason] || 'No se pudo guardar (' + ((r && r.reason) || 'sin respuesta') + ').';
@@ -7106,6 +7123,21 @@
     renderActive();
     await ui.showNotice('Respaldo importado correctamente.', 'Listo');
   });
+
+  // ---------- Secciones en otros archivos (autopartes.js) ----------
+  // Registran su vista, sus contadores del menú, su búsqueda y sus hojas de
+  // Excel aquí, y usan los mismos datos, formularios e impresión.
+  window.rcGestion = {
+    get db(){ return db; },
+    persist, openForm, printHtml, ajuste, bindActions, showView, renderActive, rowMenu, badge, emptyState, stat,
+    esc, uid, normalize, byId, todayStr, fmtDate, fmtMoney, fmtNumber, plural, round2, monthOf, fmtPeriodo, addMonthsP, MESES, METODOS_PAGO,
+    vistaPermitida: (v) => vistaPermitida(v),
+    vistaActiva: () => activeView,
+    registrarVista(nombre, render){ vistasExtra[nombre] = render; if (activeView === nombre) renderActive(); },
+    registrarContador(clave, fn){ contadoresExtra[clave] = fn; },
+    registrarBuscador(fn){ buscadoresExtra.push(fn); },
+    registrarHojasExcel(fn){ hojasExcelExtra.push(fn); }
+  };
 
   // ---------- Inicio ----------
   (async function init(){

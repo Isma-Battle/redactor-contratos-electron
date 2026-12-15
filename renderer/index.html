@@ -1096,12 +1096,15 @@
 <script>
 (function(){
   // ---------------------------------------------------------------
-  // Verificación de licencia. Reemplaza WORKER_URL por la URL de tu
-  // Cloudflare Worker una vez desplegado (ver instrucciones aparte).
-  // Mientras esté con el valor de ejemplo, el programa mostrará un
-  // aviso indicando que falta configurarlo.
+  // Verificación de licencia contra el servidor del VPS
+  // (servidor-licencias/vps). Si no se puede conectar con él (o su proxy
+  // responde 502/503/504), se prueba con el Worker de Cloudflare de antes,
+  // y su respuesta solo se usa si acepta la licencia: un rechazo de
+  // Cloudflare nunca borra la clave guardada. Administrar claves va solo
+  // al VPS. Cuando nadie use ya el Worker, deja WORKER_URL_RESPALDO = ''.
   // ---------------------------------------------------------------
-  const WORKER_URL = 'https://editorcontrato.ninjaperrord.workers.dev';
+  const WORKER_URL = 'https://licencias.162-35-18-189.sslip.io';
+  const WORKER_URL_RESPALDO = 'https://editorcontrato.ninjaperrord.workers.dev';
   const OFFLINE_GRACE_MS = 12 * 60 * 60 * 1000; // 12 horas de tolerancia sin internet
 
   const gate = document.getElementById('licenseGate');
@@ -1153,13 +1156,25 @@
     }
   };
 
-  async function verifyLicense(key, deviceId){
-    const res = await fetch(WORKER_URL, {
-      method: 'POST',
-      headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ licenseKey: key, deviceId: deviceId, appVersion: window.rcApp ? window.rcApp.version : '', modulos: 1 })
-    });
+  // Lanza un error si no hay conexión o el servidor no está disponible.
+  async function pedirLicencia(url, cuerpo){
+    const res = await fetch(url, { method: 'POST', headers: {'Content-Type':'application/json'}, body: cuerpo });
+    if ([502, 503, 504].includes(res.status)) throw new Error('servidor no disponible (' + res.status + ')');
     return res.json();
+  }
+  async function verifyLicense(key, deviceId){
+    const cuerpo = JSON.stringify({ licenseKey: key, deviceId: deviceId, appVersion: window.rcApp ? window.rcApp.version : '', modulos: 1 });
+    try {
+      return await pedirLicencia(WORKER_URL, cuerpo);
+    } catch (err) {
+      if (!WORKER_URL_RESPALDO) throw err;
+      const r = await pedirLicencia(WORKER_URL_RESPALDO, cuerpo);
+      if (r && r.ok) {
+        if (window.rcLicencia && window.rcLicencia.registrar) window.rcLicencia.registrar('Licencia verificada con el servidor de respaldo (' + err.message + ')');
+        return r;
+      }
+      throw err;
+    }
   }
 
   // El plan solo se acepta con la firma del servidor (se comprueba en el
@@ -1328,6 +1343,24 @@
   <button type="button" class="nav-item" data-view="agenda" title="Agenda">
     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M8 14h2M14 14h2M8 17h2"/></svg>
     <span>Agenda</span><span class="nav-count nav-alert" data-count="agendaPendiente" title="Pendientes de hoy o atrasados"></span>
+  </button>
+
+  <div class="nav-label">Autopartes</div>
+  <button type="button" class="nav-item" data-view="inventario" title="Inventario">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></svg>
+    <span>Inventario</span><span class="nav-count nav-alert" data-count="stockBajo" title="Productos con existencia baja o agotados"></span>
+  </button>
+  <button type="button" class="nav-item" data-view="ventas" title="Ventas">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2 3h3l2.6 12.2a1.5 1.5 0 0 0 1.5 1.3h9.3a1.5 1.5 0 0 0 1.5-1.2L21.5 8H6"/></svg>
+    <span>Ventas</span>
+  </button>
+  <button type="button" class="nav-item" data-view="compras" title="Compras">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6h12v10H2z"/><path d="M14 9h4l4 4v3h-8"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+    <span>Compras</span>
+  </button>
+  <button type="button" class="nav-item" data-view="proveedores" title="Proveedores">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21V10l5 3V10l5 3V10l5 3V4h3v17z"/><path d="M7 17h2M12 17h2M17 17h2"/></svg>
+    <span>Proveedores</span><span class="nav-count" data-count="proveedores"></span>
   </button>
 
   <div class="nav-label">Documentos</div>
@@ -1553,6 +1586,101 @@
       </div>
       <div class="mgmt-card ag-lista-card" id="agendaLista"></div>
     </div>
+  </div>
+</section>
+
+<!-- ---------- Autopartes (autopartes.js) ---------- -->
+<section class="view" data-view="inventario" hidden>
+  <div class="mgmt">
+    <header class="mgmt-head">
+      <div><h2>Inventario</h2></div>
+      <div class="mgmt-actions">
+        <input type="search" class="search-input mgmt-search" id="searchProductos" placeholder="Buscar código, pieza, marca o vehículo...">
+        <select class="mgmt-select" id="filterProductosCategoria" title="Filtrar por categoría"></select>
+        <select class="mgmt-select" id="filterProductosStock" title="Filtrar por existencia">
+          <option value="">Toda la existencia</option>
+          <option value="bajo">Existencia baja</option>
+          <option value="agotado">Agotados</option>
+        </select>
+        <button type="button" class="btn-panel" id="btnInventarioExcel" title="Inventario, ventas y compras en Excel">Exportar</button>
+        <button type="button" class="btn-brass" data-ap-new="producto">+ Nuevo producto</button>
+      </div>
+    </header>
+    <div class="stat-grid" id="invStats"></div>
+    <div class="mgmt-card table-card" id="tableProductos" style="margin-top:14px;"></div>
+  </div>
+</section>
+
+<section class="view" data-view="ventas" hidden>
+  <div class="mgmt">
+    <header class="mgmt-head">
+      <div><h2>Ventas</h2></div>
+      <div class="mgmt-actions">
+        <button type="button" class="btn-panel" id="btnDatosTienda" title="Nombre, RNC y dirección que salen en las facturas">Datos de la tienda</button>
+      </div>
+    </header>
+    <div class="pos">
+      <div class="mgmt-card pos-buscar">
+        <h3>Agregar productos</h3>
+        <input type="search" class="search-input" id="posBuscar" placeholder="Código, pieza o vehículo (o escanea el código de barras)..." autocomplete="off">
+        <div class="pos-resultados" id="posResultados"></div>
+      </div>
+      <div class="mgmt-card pos-venta">
+        <h3>Venta actual</h3>
+        <div id="posCarrito"></div>
+        <div class="pos-cliente">
+          <input type="text" class="search-input" id="posCliente" placeholder="Cliente (opcional)" autocomplete="off">
+          <input type="text" class="search-input" id="posClienteDoc" placeholder="Cédula / RNC" autocomplete="off">
+          <input type="tel" class="search-input" id="posClienteTel" placeholder="Teléfono" autocomplete="off">
+          <select class="mgmt-select" id="posMetodo" title="Forma de pago"></select>
+          <label class="pos-desc">Descuento <input type="number" class="search-input" id="posDescuento" min="0" step="0.01" placeholder="0.00"></label>
+        </div>
+        <div class="pos-totales" id="posTotales"></div>
+        <div class="pos-acciones">
+          <button type="button" class="btn-text" id="posVaciar">Vaciar</button>
+          <button type="button" class="btn-brass" id="posCobrar">Cobrar e imprimir factura</button>
+        </div>
+      </div>
+    </div>
+    <div class="mgmt-head" style="margin:22px 0 10px;">
+      <h3 class="section-title" style="margin:0;">Ventas del mes</h3>
+      <div class="mgmt-actions">
+        <input type="search" class="search-input mgmt-search" id="searchVentas" placeholder="Buscar factura, cliente o pieza...">
+        <div class="month-stepper">
+          <button type="button" class="btn-panel" id="ventasPrev" title="Mes anterior" aria-label="Mes anterior">‹</button>
+          <input type="month" class="mgmt-select mgmt-month" id="ventasMes" title="Mes">
+          <button type="button" class="btn-panel" id="ventasNext" title="Mes siguiente" aria-label="Mes siguiente">›</button>
+        </div>
+      </div>
+    </div>
+    <div class="stat-grid" id="ventasStats"></div>
+    <div class="mgmt-card table-card" id="tableVentas" style="margin-top:14px;"></div>
+  </div>
+</section>
+
+<section class="view" data-view="compras" hidden>
+  <div class="mgmt">
+    <header class="mgmt-head">
+      <div><h2>Compras</h2></div>
+      <div class="mgmt-actions">
+        <input type="search" class="search-input mgmt-search" id="searchCompras" placeholder="Buscar proveedor, factura o pieza...">
+        <button type="button" class="btn-brass" data-ap-new="compra">+ Nueva compra</button>
+      </div>
+    </header>
+    <div class="mgmt-card table-card" id="tableCompras"></div>
+  </div>
+</section>
+
+<section class="view" data-view="proveedores" hidden>
+  <div class="mgmt">
+    <header class="mgmt-head">
+      <div><h2>Proveedores</h2></div>
+      <div class="mgmt-actions">
+        <input type="search" class="search-input mgmt-search" id="searchProveedores" placeholder="Buscar nombre, RNC o teléfono...">
+        <button type="button" class="btn-brass" data-ap-new="proveedor">+ Nuevo proveedor</button>
+      </div>
+    </header>
+    <div class="mgmt-card table-card" id="tableProveedores"></div>
   </div>
 </section>
 
@@ -2157,6 +2285,28 @@
     <div class="modal-actions">
       <button class="btn-text" id="templateSaveCancel">Cancelar</button>
       <button class="btn-brass" id="templateSaveConfirm">Guardar modelo</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: compra a un proveedor (autopartes.js). Suma a la existencia. -->
+<div class="overlay" id="compraOverlay">
+  <div class="modal modal-wide">
+    <h3 id="compraTitulo">Nueva compra</h3>
+    <div class="form-grid compra-cabecera">
+      <div><label for="compraProveedor">Proveedor</label><select id="compraProveedor"></select></div>
+      <div><label for="compraFecha">Fecha</label><input type="date" id="compraFecha"></div>
+      <div><label for="compraFactura">Factura / NCF del proveedor</label><input type="text" id="compraFactura" autocomplete="off"></div>
+      <div><label for="compraNotas">Notas</label><input type="text" id="compraNotas" autocomplete="off"></div>
+    </div>
+    <div class="compra-buscar">
+      <input type="search" class="search-input" id="compraBuscar" placeholder="Agregar producto: código o nombre..." autocomplete="off">
+      <div class="pos-resultados compra-resultados" id="compraResultados"></div>
+    </div>
+    <div id="compraLineas"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn-text" id="compraCancelar">Cancelar</button>
+      <button type="button" class="btn-brass" id="compraGuardar">Guardar compra</button>
     </div>
   </div>
 </div>
@@ -4764,6 +4914,7 @@
 <script src="docx.js"></script>
 <script src="guias-visado.js"></script>
 <script src="gestion.js"></script>
+<script src="autopartes.js"></script>
 <script src="documentos.js"></script>
 <script src="seguridad.js"></script>
 <script src="tour.js"></script>

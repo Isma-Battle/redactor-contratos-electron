@@ -77,6 +77,7 @@ const tokensLicencia = {
   viejo: firmarLicencia({ k: 'CLAVE-RED', d: 'equipo-prueba', p: 'redactor', t: Date.now() - 13 * 3600 * 1000 }),
   ajeno: firmarLicencia({ k: 'CLAVE-RED', d: 'otro-equipo', p: 'completo', t: Date.now() }),
   limitado: firmarLicencia({ k: 'CLAVE-LIM', d: 'equipo-prueba', p: 'completo', t: Date.now(), m: ['casos', 'agenda', 'redactor', 'configuracion'] }),
+  tienda: firmarLicencia({ k: 'CLAVE-TIENDA', d: 'equipo-prueba', p: 'completo', t: Date.now(), m: ['inventario', 'ventas', 'compras', 'proveedores', 'configuracion'] }),
   admin: firmarLicencia({ k: 'CLAVE-ADM', d: 'equipo-prueba', p: 'completo', t: Date.now(), r: 'admin', m: ['clientes', 'casos', 'agenda', 'redactor', 'configuracion'] })
 };
 
@@ -229,6 +230,8 @@ function verificarArchivos() {
   const pdfRecibo = pdfsGuardados.find(p => /Recibo_/.test(p.destino));
   check('recibo en PDF: archivo PDF válido, propuesto en <carpeta de trabajo>/PDF', !!pdfRecibo && fs.existsSync(pdfRecibo.destino) &&
     fs.readFileSync(pdfRecibo.destino).slice(0, 5).toString() === '%PDF-' && path.dirname(pdfRecibo.defaultPath) === path.join(workDir, 'PDF'));
+  const factura = printed.find(p => p.bodyHtml.includes('FACTURA No. 000001'));
+  check('factura de venta impresa con cliente, ITBIS y total', !!factura && factura.bodyHtml.includes('Juan Pérez') && factura.bodyHtml.includes('Filtro de aceite') && factura.bodyHtml.includes('ITBIS (18%)'));
   const acta = printed.find(p => p.bodyHtml.includes('ACTA DE DEVOLUCIÓN DEL INMUEBLE'));
   check('acta de devolución imprimible: compara con la entrega, lecturas, fotos y firmas', !!acta && ['Al entregar', 'Regular', 'Malo', 'Lámpara de techo', 'cedula-escaneada.txt', 'Inquilino'].every(x => acta.bodyHtml.includes(x)));
   const datosFinal = JSON.parse(fs.readFileSync(path.join(userData, 'renthouse-datos.json'), 'utf8'));

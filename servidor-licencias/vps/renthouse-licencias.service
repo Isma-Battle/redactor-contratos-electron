@@ -1,0 +1,21 @@
+# systemd: arranca el servidor de licencias al encender el VPS y lo
+# reinicia si se cae. Copiar a /etc/systemd/system/ (ver INSTALAR.md).
+[Unit]
+Description=RentHouse - servidor de licencias
+After=network.target
+
+[Service]
+User=licencias
+WorkingDirectory=/opt/renthouse-licencias/servidor-licencias/vps
+EnvironmentFile=/opt/renthouse-licencias/config.env
+ExecStart=/usr/bin/node servidor.mjs
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/renthouse-licencias/datos
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

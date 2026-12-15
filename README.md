@@ -63,6 +63,25 @@ inmuebles que administra el despacho:
   edificio, con gastos por categoría. Los ingresos se cuentan por la fecha en que se
   cobró el pago. Los montos nunca se mezclan entre monedas.
 
+**Autopartes** (en el menú lateral; para una tienda de repuestos, con permisos propios):
+
+- **Inventario**: piezas con código o código de barras, número de parte (OEM), marca, categoría,
+  vehículos compatibles, ubicación en el almacén, costo, precio, ITBIS o exento, existencia y
+  existencia mínima. El menú avisa cuántas están bajas o agotadas. Cada pieza tiene sus
+  movimientos (compras, ventas y ajustes) y "Ajustar existencia" para un conteo físico o una pieza
+  dañada. "Exportar" saca inventario, ventas y compras a Excel.
+- **Ventas**: punto de venta. Se busca por código, nombre o vehículo (un lector de código de
+  barras agrega la pieza con Enter), se ajusta cantidad, precio y descuento, y "Cobrar" registra
+  la venta, descuenta la existencia e imprime la factura numerada. El ITBIS se separa del precio
+  (o se suma, según "Datos de la tienda"). Una factura anulada devuelve las piezas al inventario.
+- **Compras**: la mercancía que llega de un proveedor. Suma a la existencia y pasa el último costo
+  (y el nuevo precio, si se indica) al producto.
+- **Proveedores**: datos de contacto y lo comprado en el año.
+
+Una licencia con solo estas secciones (`{"modulos":["inventario","ventas","compras","proveedores","configuracion"]}`)
+abre el programa como tienda: el menú dice "Autopartes" y no se ve nada de alquileres. Autopartes se
+da aparte: una clave con "todas las secciones" (`{}`) no la ve; solo tu clave de vendedor.
+
 **Ayuda** (botón "?" de la barra superior): recorrido interactivo por toda la aplicación (menos Configuración), completo, de la pantalla actual o por sección. La interfaz casi no lleva textos de explicación: la ayuda es el recorrido.
 
 **Configuración** (al pie del menú lateral): apariencia (preferencias de este equipo: tema oscuro, claro o según Windows; color de acento; tamaño de la interfaz de 90% a 125%; densidad cómoda o compacta; fuente; animaciones; menú completo o recortado; y "Restablecer"); datos del
@@ -296,7 +315,8 @@ en un archivo JSON, e "Importar respaldo" lo restaura (reemplaza los datos actua
 
 Cada licencia tiene un plan: **completo** (toda la aplicación) o **redactor** (solo el
 redactor de contratos y Configuración, sin nada de gestión). El servidor de licencias
-(`servidor-licencias/worker.js`, un Cloudflare Worker) devuelve el plan firmado con
+(`servidor-licencias/worker.js`, un Cloudflare Worker, o el mismo archivo en un VPS con
+`servidor-licencias/vps/`: ver `servidor-licencias/vps/INSTALAR.md`) devuelve el plan firmado con
 Ed25519 y la app lo comprueba con `licencia-publica.pem`, así que no se puede cambiar
 editando nada en el equipo del cliente. Sin internet, la app abre con el último plan
 firmado durante 12 horas.

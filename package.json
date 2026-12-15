@@ -33,6 +33,7 @@
     "files": [
       "main.js",
       "licencia-publica.pem",
+      "licencia-publica-vps.pem",
       "xlsx-writer.js",
       "docx-zip.js",
       "preload.js",

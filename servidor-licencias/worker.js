@@ -38,8 +38,10 @@
 // Alta manual de una licencia (Workers KV -> namespace -> Add entry):
 //  - Clave (Key): la clave que le das al cliente, p. ej. ACME-2026.
 //  - Valor (Value):
-//      {}                         -> todas las secciones
+//      {}                         -> todas las secciones menos Autopartes
 //      {"plan":"redactor"}        -> solo el redactor (forma antigua)
+//      {"modulos":["inventario","ventas","compras","proveedores","configuracion"]}
+//                                 -> solo la sección Autopartes (una tienda de repuestos)
 //      {"rol":"vendedor"}         -> tu clave: administra todas las demás
 //  La primera vez, crea a mano tu propia clave con {"rol":"vendedor"} y
 //  actívala en tu programa; las demás ya se crean desde Configuración.
@@ -53,8 +55,13 @@
 
 // Secciones del programa (las vistas del menú).
 const MODULOS = ['resumen', 'propietarios', 'edificios', 'unidades', 'inquilinos', 'contratos', 'mantenimiento',
-  'cobros', 'gastos', 'liquidaciones', 'balance', 'reportes', 'clientes', 'casos', 'agenda', 'redactor', 'configuracion'];
+  'cobros', 'gastos', 'liquidaciones', 'balance', 'reportes', 'clientes', 'casos', 'agenda',
+  'inventario', 'ventas', 'compras', 'proveedores', 'redactor', 'configuracion'];
 const ROLES = ['vendedor', 'admin'];
+// Autopartes se da aparte: una licencia sin lista ("todas") no la incluye.
+// Se da poniéndola en "modulos" (desde Usuarios y permisos).
+const APARTE = ['inventario', 'ventas', 'compras', 'proveedores'];
+const POR_DEFECTO = MODULOS.filter(x => !APARTE.includes(x));
 
 export default {
   async fetch(request, env) {
@@ -143,10 +150,11 @@ function modulosPropios(record) {
   if (m && ROLES.includes(record.rol) && !m.includes('configuracion')) m.push('configuracion');
   return m;
 }
+// null = las de POR_DEFECTO.
 function interseccion(a, b) {
-  if (!a) return b;
-  if (!b) return a;
-  return a.filter(x => b.includes(x));
+  if (!a && !b) return null;
+  const otra = b || POR_DEFECTO;
+  return (a || POR_DEFECTO).filter(x => otra.includes(x));
 }
 // Las de la licencia limitadas por las de su administrador (si lo tiene).
 async function modulosEfectivos(env, record) {
@@ -170,7 +178,7 @@ async function administrar(env, licenseKey, deviceId, body) {
   const misModulos = vendedor ? null : await modulosEfectivos(env, yo);
   const limitar = (lista) => {
     const m = Array.isArray(lista) ? MODULOS.filter(x => lista.includes(x)) : null;
-    return vendedor ? m : interseccion(m, misModulos) || MODULOS.slice();
+    return vendedor ? m : interseccion(m, misModulos) || POR_DEFECTO.slice();
   };
   // ¿Puede administrar esa clave? El vendedor, todas menos la suya; un administrador, las de sus empleados.
   const puede = (clave, r) => r && clave !== licenseKey && (vendedor || r.owner === licenseKey);
@@ -193,7 +201,7 @@ async function administrar(env, licenseKey, deviceId, body) {
       const r = await leer(env, clave);
       if (r) usuarios.push(resumen(clave, r));
     }
-    return json({ ok: true, rol: yo.rol, modulos: misModulos, maxUsuarios: vendedor ? null : Number(yo.maxUsuarios) || 0, usuarios });
+    return json({ ok: true, rol: yo.rol, modulos: vendedor ? null : misModulos || POR_DEFECTO, maxUsuarios: vendedor ? null : Number(yo.maxUsuarios) || 0, usuarios });
   }
 
   if (body.accion === 'admin-crear') {

@@ -1,0 +1,40 @@
+# Servidor de licencias en Docker, junto a los contenedores que ya tiene
+# el VPS. No publica ningún puerto: Caddy (el proxy de "yeya") lo alcanza
+# por la red interna como http://licencias:8787 y le pone el HTTPS.
+#
+# Estructura en el VPS (ver INSTALAR.md):
+#   /opt/renthouse-licencias/
+#     config.env             ajustes opcionales (puede estar vacío)
+#     clave-privada.json     la clave de firma
+#     datos/                 licencias.json (y su .bak)
+#     servidor-licencias/    esta carpeta del proyecto
+#
+# Uso (desde /opt/renthouse-licencias/servidor-licencias/vps):
+#   docker compose up -d --build
+name: renthouse-licencias
+
+services:
+  licencias:
+    build:
+      context: ..
+      dockerfile: vps/Dockerfile
+    container_name: renthouse-licencias
+    restart: unless-stopped
+    env_file: ../../config.env
+    environment:
+      PUERTO: "8787"
+      HOST: 0.0.0.0
+      DATOS: /app/datos/licencias.json
+      CLAVE_PRIVADA: /app/clave-privada.json
+    volumes:
+      - ../../datos:/app/datos
+      - ../../clave-privada.json:/app/clave-privada.json:ro
+    networks:
+      proxy:
+        aliases: [licencias]
+    mem_limit: 256m
+
+networks:
+  proxy:
+    external: true
+    name: ${RED_PROXY:-yeya_default}

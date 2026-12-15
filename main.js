@@ -1023,21 +1023,27 @@ ipcMain.handle('rc-correo-enviar-lote', async (event, mensajes) => {
 // limita cuánto vale un token guardado cuando no hay internet.
 // ---------------------------------------------------------------
 const PLANES_LICENCIA = ['completo', 'redactor'];
-function clavePublicaLicencia() {
-  // Los tests usan su propia clave; la app instalada, siempre la suya.
-  if (!app.isPackaged && process.env.RC_LICENCIA_CLAVE_PUBLICA) return process.env.RC_LICENCIA_CLAVE_PUBLICA;
-  try { return fs.readFileSync(path.join(__dirname, 'licencia-publica.pem'), 'utf8'); } catch (err) { return null; }
+// Dos claves: la del servidor del VPS y la del Worker de Cloudflare
+// (licencia-publica.pem), que sigue atendiendo a los programas viejos
+// mientras se actualizan. Vale la firma de cualquiera de las dos.
+function clavesPublicasLicencia() {
+  // Los tests usan su propia clave; la app instalada, siempre las suyas.
+  if (!app.isPackaged && process.env.RC_LICENCIA_CLAVE_PUBLICA) return [process.env.RC_LICENCIA_CLAVE_PUBLICA];
+  return ['licencia-publica-vps.pem', 'licencia-publica.pem'].map(n => {
+    try { return fs.readFileSync(path.join(__dirname, n), 'utf8'); } catch (err) { return null; }
+  }).filter(Boolean);
 }
 
 ipcMain.handle('rc-licencia-verificar', (event, datos) => {
   const d = datos || {};
-  const publica = clavePublicaLicencia();
-  if (!publica) return { ok: false, error: 'sin-clave-publica' };
+  const publicas = clavesPublicasLicencia();
+  if (!publicas.length) return { ok: false, error: 'sin-clave-publica' };
   try {
     const [cuerpo, firma] = String(d.token || '').split('.');
     if (!cuerpo || !firma) return { ok: false, error: 'token-invalido' };
     const bytes = Buffer.from(cuerpo, 'base64url');
-    if (!crypto.verify(null, bytes, publica, Buffer.from(firma, 'base64url'))) return { ok: false, error: 'firma-invalida' };
+    const firmaBytes = Buffer.from(firma, 'base64url');
+    if (!publicas.some(p => crypto.verify(null, bytes, p, firmaBytes))) return { ok: false, error: 'firma-invalida' };
     const t = JSON.parse(bytes.toString('utf8'));
     if (t.k !== d.licenseKey || t.d !== d.deviceId || !PLANES_LICENCIA.includes(t.p)) return { ok: false, error: 'token-ajeno' };
     const edad = Date.now() - Number(t.t);
