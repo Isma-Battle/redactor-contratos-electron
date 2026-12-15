@@ -65,22 +65,44 @@ inmuebles que administra el despacho:
 
 **Autopartes** (en el menú lateral; para una tienda de repuestos, con permisos propios):
 
-- **Inventario**: piezas con código o código de barras, número de parte (OEM), marca, categoría,
-  vehículos compatibles, ubicación en el almacén, costo, precio, ITBIS o exento, existencia y
-  existencia mínima. El menú avisa cuántas están bajas o agotadas. Cada pieza tiene sus
-  movimientos (compras, ventas y ajustes) y "Ajustar existencia" para un conteo físico o una pieza
-  dañada. "Exportar" saca inventario, ventas y compras a Excel.
-- **Ventas**: punto de venta. Se busca por código, nombre o vehículo (un lector de código de
-  barras agrega la pieza con Enter), se ajusta cantidad, precio y descuento, y "Cobrar" registra
-  la venta, descuenta la existencia e imprime la factura numerada. El ITBIS se separa del precio
-  (o se suma, según "Datos de la tienda"). Una factura anulada devuelve las piezas al inventario.
-- **Compras**: la mercancía que llega de un proveedor. Suma a la existencia y pasa el último costo
-  (y el nuevo precio, si se indica) al producto.
+- **Panel**: lo vendido hoy y en el mes, la ganancia estimada, lo que hay por cobrar, un gráfico
+  de los últimos 14 días, los más vendidos y avisos: existencia baja (con "Pedido sugerido"),
+  crédito vencido, comprobantes (NCF) por agotarse o vencer y turnos sin cerrar. "Configurar la
+  tienda": nombre, RNC, ITBIS, formato de factura (ticket de 80 o 58 mm, o carta), impresora
+  (imprime directo, sin diálogo), QR en la factura, turnos obligatorios y las secuencias de NCF
+  autorizadas (B01, B02, B04).
+- **Caja**: punto de venta táctil. Cuadrícula de productos con categorías (tocar = agregar),
+  búsqueda por código, número de parte, equivalencias o vehículo; un lector de código de barras o
+  de QR funciona con el cursor en cualquier parte, y también la cámara. Carrito con −/+ grandes y
+  teclado numérico. Cliente (precio de mayorista si lo tiene), descuento, ventas en espera y
+  cotizaciones. Cobro con comprobante fiscal (B02 consumo o B01 crédito fiscal), pagos mixtos,
+  efectivo rápido, devuelta y venta a crédito. Turnos: apertura con fondo, entradas y salidas de
+  efectivo, corte parcial y cierre contando billetes. Pantalla completa para usarla como caja.
+  Atajos: F2 cobrar, F4 buscar, F8 espera.
+- **Ventas**: facturas, cotizaciones, devoluciones y turnos del mes. Reimprimir, anular,
+  devolver (con nota de crédito B04, reintegro en efectivo o rebajado del crédito, y las piezas
+  vuelven al inventario si están bien) y facturar una cotización. La cámara busca una factura por
+  su QR.
+- **Clientes de la tienda**: talleres y clientes frecuentes, con precio de mayorista y crédito
+  (límite y días). Abonos (se aplican a las facturas más viejas), recibo y estado de cuenta.
+- **Inventario**: piezas con código, número de parte (OEM), equivalencias, marca, categoría,
+  vehículos compatibles, ubicación, costo, precio, precio mayorista, ITBIS o exento y existencia
+  mínima. Etiquetas con QR (de una pieza, de la lista o de una compra), movimientos y ajustes.
+  "Exportar" saca inventario, ventas, devoluciones y compras a Excel.
+- **Compras**: órdenes de compra (se imprimen para el proveedor y luego se "reciben") y compras
+  recibidas, que suman a la existencia y pasan el último costo y precio al producto.
 - **Proveedores**: datos de contacto y lo comprado en el año.
 
-Una licencia con solo estas secciones (`{"modulos":["inventario","ventas","compras","proveedores","configuracion"]}`)
-abre el programa como tienda: el menú dice "Autopartes" y no se ve nada de alquileres. Autopartes se
-da aparte: una clave con "todas las secciones" (`{}`) no la ve; solo tu clave de vendedor.
+Permisos internos de Autopartes (además de las secciones): aplicar descuentos, cambiar precios al
+vender, vender a crédito y cobrar abonos, anular facturas, devoluciones, ver costos y ganancias,
+ajustar existencia, ver el cuadre al cerrar caja (sin él, el cierre es a ciegas) y configurar la
+tienda. Se dan por clave, como las secciones (`ap-descuentos`, `ap-precios`, `ap-credito`,
+`ap-anular`, `ap-devoluciones`, `ap-costos`, `ap-ajustes`, `ap-cuadre`, `ap-tienda`).
+
+Una licencia con solo secciones de la tienda (por ejemplo
+`{"modulos":["tablero","caja","ventas","inventario","configuracion"]}`) abre el programa como
+tienda: el menú dice "Autopartes" y no se ve nada de alquileres. Autopartes se da aparte: una
+clave con "todas las secciones" (`{}`) no la ve; solo tu clave de vendedor.
 
 **Ayuda** (botón "?" de la barra superior): recorrido interactivo por toda la aplicación (menos Configuración), completo, de la pantalla actual o por sección. La interfaz casi no lleva textos de explicación: la ayuda es el recorrido.
 

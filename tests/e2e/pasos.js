@@ -14,7 +14,7 @@
 
   check('arranca en Resumen', document.body.dataset.activeView === 'resumen' && !$('[data-view="resumen"].view').hidden);
   check('acciones del redactor ocultas fuera del redactor', $('#btnSaveNow').offsetParent === null);
-  check('menú lateral visible con 21 vistas', document.querySelectorAll('.nav-item[data-view]').length === 21);
+  check('menú lateral visible con 24 vistas', document.querySelectorAll('.nav-item[data-view]').length === 24);
   // Redactor sin documento: pantalla de inicio en lugar de una página vacía
   $('.nav-item[data-view="redactor"]').click(); await wait();
   check('redactor sin documento: pantalla de inicio con 3 opciones', !$('#rdEmpty').hidden && $('#editor').hidden && document.querySelectorAll('[data-rd-start]').length === 3);
@@ -1744,27 +1744,47 @@
   check('Esc sale del recorrido', capaTour.hidden);
   check('pantallas sin párrafos de explicación', [...document.querySelectorAll('.view:not([data-view="configuracion"]) .mgmt-head p')].length === 0);
 
-  // ---------- Autopartes: proveedores, inventario, compras y ventas ----------
+  // ---------- Autopartes: tienda, inventario, compras, caja, crédito y turnos ----------
   const todasLasVistas = [...document.querySelectorAll('.nav-item[data-view]')].map(b => b.dataset.view);
-  check('sin licencia de tienda, Autopartes no se ve', $('.nav-item[data-view="inventario"]').hidden && !$('.nav-item[data-view="resumen"]').hidden);
-  document.dispatchEvent(new CustomEvent('rc-plan', { detail:{ plan:'completo', modulos: todasLasVistas, rol:'' } })); await wait();
-  check('con Autopartes en sus secciones, se ve', !$('.nav-item[data-view="inventario"]').hidden);
+  const permisosAP = ['ap-descuentos', 'ap-precios', 'ap-credito', 'ap-anular', 'ap-devoluciones', 'ap-costos', 'ap-ajustes', 'ap-cuadre', 'ap-tienda'];
+  check('sin licencia de tienda, Autopartes no se ve', $('.nav-item[data-view="inventario"]').hidden && $('.nav-item[data-view="caja"]').hidden && !$('.nav-item[data-view="resumen"]').hidden);
+  document.dispatchEvent(new CustomEvent('rc-plan', { detail:{ plan:'completo', modulos: todasLasVistas.concat(permisosAP), rol:'' } })); await wait();
+  check('con Autopartes en sus secciones, se ve', !$('.nav-item[data-view="inventario"]').hidden && !$('.nav-item[data-view="caja"]').hidden && !$('.nav-item[data-view="tablero"]').hidden);
   const num2 = (n) => Number(n).toLocaleString(undefined, { minimumFractionDigits:2, maximumFractionDigits:2 });
   const stockDe = (codigo) => { const fila = [...document.querySelectorAll('#tableProductos tbody tr')].find(tr => tr.children[0].textContent === codigo); return fila ? fila.children[4].firstChild.textContent : null; };
   const filaDe = (codigo) => [...document.querySelectorAll('#tableProductos tbody tr')].find(tr => tr.children[0].textContent === codigo);
+  const modalAP = () => { const m = document.querySelectorAll('.ap-overlay'); return m.length ? m[m.length - 1] : null; };
+  const botonModal = (texto) => [...modalAP().querySelectorAll('.modal-actions button')].find(b => b.textContent === texto);
+  const teclear = (texto) => { for (const k of texto) modalAP().querySelector('[data-tecla="' + k + '"]').click(); };
+  const impresos = [];
+  const printHtmlReal = window.rcGestion.printHtml;
+  window.rcGestion.printHtml = (body, titulo, pdf) => { impresos.push({ body, titulo }); return printHtmlReal(body, titulo, pdf); };
+  const caja = (sel) => document.querySelector('#apCaja ' + sel);
+
+  // Configurar la tienda: datos, NCF B02/B04
+  $('.nav-item[data-view="tablero"]').click(); await wait();
+  check('panel de la tienda con avisos', $('#apPanel').textContent.includes('Ventas de los últimos 14 días') && $('#apPanel').textContent.includes('Existencia baja') === false);
+  $('[data-view="tablero"] [data-act="ap-config-tienda"]').click(); await wait(300);
+  set('mf-tiendaNombre', 'Repuestos El Pistón'); set('mf-tiendaRnc', '131000001');
+  set('mf-ncf_B02_siguiente', '1'); set('mf-ncf_B02_hasta', '500');
+  set('mf-ncf_B04_siguiente', '1'); set('mf-ncf_B04_hasta', '50');
+  await submit();
+  check('tienda configurada con NCF', window.rcGestion.db.ajustes.apNcf.B02.siguiente === 1 && window.rcGestion.db.ajustes.tiendaNombre === 'Repuestos El Pistón');
+
   $('.nav-item[data-view="proveedores"]').click(); await wait();
   check('Autopartes: Proveedores vacío, ofrece crear', $('#tableProveedores').textContent.includes('Todavía no hay proveedores'));
-  $('[data-view="proveedores"] [data-ap-new="proveedor"]').click(); await wait();
+  $('[data-view="proveedores"] .mgmt-actions [data-act="ap-nuevo-proveedor"]').click(); await wait();
   set('mf-nombre', 'Repuestos del Caribe SRL'); set('mf-telefono', '809-555-0101');
   await submit();
   check('proveedor guardado', $('#tableProveedores').textContent.includes('Repuestos del Caribe SRL'));
   $('.nav-item[data-view="inventario"]').click(); await wait();
-  $('[data-view="inventario"] [data-ap-new="producto"]').click(); await wait();
+  $('[data-view="inventario"] .mgmt-actions [data-act="ap-nuevo-producto"]').click(); await wait();
   set('mf-codigo', 'FIL-0231'); set('mf-nombre', 'Filtro de aceite'); set('mf-marca', 'Bosch'); set('mf-vehiculos', 'Toyota Corolla 2009-2013');
-  set('mf-costo', '150'); set('mf-precio', '295'); set('mf-stock', '2'); set('mf-stockMinimo', '3');
+  set('mf-costo', '150'); set('mf-precio', '295'); set('mf-precioMayor', '250'); set('mf-stock', '2'); set('mf-stockMinimo', '3');
+  $('#mf-categoria').value = 'Filtros';
   await submit();
   check('producto en el inventario, con existencia baja', $('#tableProductos').textContent.includes('Filtro de aceite') && stockDe('FIL-0231') === '2 · baja' && $('[data-count="stockBajo"]').textContent === '1');
-  $('[data-view="inventario"] [data-ap-new="producto"]').click(); await wait();
+  $('[data-view="inventario"] .mgmt-actions [data-act="ap-nuevo-producto"]').click(); await wait();
   set('mf-codigo', 'FIL-0231'); set('mf-nombre', 'Otro filtro'); set('mf-precio', '10');
   await submit();
   check('no repite códigos', (noticeText() || '').includes('ya es de "Filtro de aceite"'));
@@ -1773,10 +1793,20 @@
   $('#mf-itbis').checked = false;
   await submit();
   check('producto agotado y exento', stockDe('BAT-12').includes('Agotado') && $('[data-count="stockBajo"]').textContent === '2' && $('#invStats').textContent.includes('Existencia baja'));
+  filaDe('FIL-0231').querySelector('[data-act="ap-etiquetas"]').click(); await wait();
+  check('etiqueta con QR del producto', $('#mgmtFormFields .ap-qr-muestra svg') !== null);
+  const impresasAntes = impresos.length;
+  await submit(); await wait(200);
+  check('imprime las etiquetas QR', impresos.length > impresasAntes);
+
+  // Pedido sugerido y orden de compra
+  $('.nav-item[data-view="compras"]').click(); await wait();
+  $('[data-view="compras"] [data-act="ap-pedido-sugerido"]').click(); await wait();
+  check('pedido sugerido agrupado por proveedor', modalAP() && modalAP().textContent.includes('Filtro de aceite') && modalAP().textContent.includes('Batería'));
+  botonModal('Cerrar').click(); await wait();
 
   // Compra: suma a la existencia y actualiza el costo
-  $('.nav-item[data-view="compras"]').click(); await wait();
-  $('[data-view="compras"] [data-ap-new="compra"]').click(); await wait();
+  $('[data-view="compras"] [data-act="ap-nueva-compra"]').click(); await wait();
   check('nueva compra abierta', $('#compraOverlay').classList.contains('show'));
   set('compraBuscar', 'fil-0231'); $('#compraBuscar').dispatchEvent(new KeyboardEvent('keydown', { key:'Enter', bubbles:true })); await wait();
   check('el código exacto agrega el producto a la compra', $('#compraLineas').textContent.includes('Filtro de aceite'));
@@ -1787,35 +1817,121 @@
   costoCompra.value = '160'; costoCompra.dispatchEvent(new Event('input', { bubbles:true })); costoCompra.dispatchEvent(new Event('change', { bubbles:true }));
   set('compraFactura', 'B0100000123');
   $('#compraGuardar').click(); await wait(300);
+  check('al registrar la compra ofrece imprimir etiquetas', (noticeText() || '').includes('etiquetas QR'));
+  $('#noticeCancelBtn').click(); await wait();
   check('compra registrada con su total', !$('#compraOverlay').classList.contains('show') && $('#tableCompras').textContent.includes('Repuestos del Caribe SRL') && $('#tableCompras').textContent.includes(num2(1600)));
   $('.nav-item[data-view="inventario"]').click(); await wait();
   check('la compra suma a la existencia y cambia el costo', stockDe('FIL-0231') === '12' && $('#tableProductos').textContent.includes(num2(160)) && $('[data-count="stockBajo"]').textContent === '1');
 
-  // Venta: ITBIS incluido en el precio, descuenta la existencia y factura
+  // Caja táctil: venta con ITBIS incluido, turno, NCF y devuelta
   check('"Vender" desactivado si está agotado', filaDe('BAT-12').querySelector('[data-act="ap-vender"]').disabled);
   filaDe('FIL-0231').querySelector('[data-act="ap-vender"]').click(); await wait();
-  check('"Vender" lleva al punto de venta con el producto', document.body.dataset.activeView === 'ventas' && $('#posCarrito').textContent.includes('Filtro de aceite'));
-  set('posBuscar', 'FIL-0231'); $('#posBuscar').dispatchEvent(new KeyboardEvent('keydown', { key:'Enter', bubbles:true })); await wait();
-  check('volver a escanear suma la cantidad', $('#posCarrito [data-campo="cantidad"]').value === '2');
-  check('total con ITBIS incluido', $('#posTotales').textContent.includes(num2(590)) && $('#posTotales').textContent.includes(num2(90)) && $('#posTotales').textContent.includes(num2(500)));
-  set('posBuscar', 'bateria'); await wait();
-  check('la búsqueda muestra los agotados', $('#posResultados').textContent.includes('Agotado'));
-  set('posBuscar', '');
-  set('posCliente', 'Juan Pérez');
-  $('#posCobrar').click(); await wait(500);
-  check('venta registrada y el punto de venta vacío', $('#tableVentas').textContent.includes('000001') && $('#tableVentas').textContent.includes('Juan Pérez') && $('#posCarrito').textContent.includes('Agrega productos') && $('#ventasStats').textContent.includes(num2(590)));
-  $('.nav-item[data-view="inventario"]').click(); await wait();
-  check('la venta descuenta la existencia', stockDe('FIL-0231') === '10');
-  filaDe('FIL-0231').querySelector('[data-act="ap-movimientos"]').click(); await wait();
-  check('movimientos del producto: compra y venta', $('#mgmtFormFields').textContent.includes('Compra No. 1') && $('#mgmtFormFields').textContent.includes('Factura No. 1') && $('#mgmtFormFields').textContent.includes('-2'));
-  $('#mgmtFormCancel').click(); await wait();
+  check('"Vender" lleva a la caja con el producto', document.body.dataset.activeView === 'caja' && caja('#apcLineas').textContent.includes('Filtro de aceite'));
+  set('apcBuscar', 'FIL-0231'); $('#apcBuscar').dispatchEvent(new KeyboardEvent('keydown', { key:'Enter', bubbles:true })); await wait();
+  check('volver a escanear suma la cantidad', caja('.apc-cant span').textContent === '2');
+  check('total con ITBIS incluido', caja('#apcTotales').textContent.includes(num2(90)) && caja('#apcTotales').textContent.includes(num2(500)) && caja('#apcCobrar').textContent.includes(num2(590)));
+  set('apcBuscar', 'bateria'); await wait();
+  check('la cuadrícula muestra los agotados, sin poder tocarlos', caja('#apcGrid').textContent.includes('Agotado') && caja('#apcGrid .apc-prod.agotado').disabled);
+  set('apcBuscar', '');
+  check('categorías en chips', [...document.querySelectorAll('#apcChips .apc-chip')].map(b => b.textContent).join(',') === 'Todo,Filtros');
+  caja('.apc-linea-info').click(); await wait();
+  check('tocar una línea abre el teclado con el precio (con permiso)', modalAP() && modalAP().querySelector('[data-campo="precio"]') !== null && modalAP().querySelectorAll('.apc-tecla').length >= 12);
+  botonModal('Cancelar').click(); await wait();
+  caja('#apcCobrar').click(); await wait(200);
+  check('sin turno no cobra: pide abrirlo', modalAP() && modalAP().textContent.includes('Fondo inicial'));
+  modalAP().querySelector('[data-cajero]').value = 'Ana';
+  modalAP().querySelector('[data-fondo]').focus(); teclear('1000');
+  botonModal('Abrir turno').click(); await wait(400);
+  check('turno abierto y pasa al cobro', window.rcGestion.db.apturnos.length === 1 && window.rcGestion.db.apturnos[0].fondo === 1000 && caja('#apcBarra').textContent.includes('Turno No. 1') &&
+    modalAP() && modalAP().textContent.includes('Total a pagar'));
+  check('comprobante B02 por defecto', modalAP().querySelector('[data-comp="B02"]').classList.contains('activo'));
+  modalAP().querySelector('[data-rapido="1000"]').click(); await wait();
+  check('efectivo rápido y devuelta', modalAP().querySelector('[data-res]').textContent.includes('Devuelta') && modalAP().querySelector('[data-res]').textContent.includes(num2(410)));
+  botonModal('Cobrar e imprimir').click(); await wait(500);
+  check('factura con NCF y devuelta en pantalla', modalAP() && modalAP().textContent.includes('Factura No. 000001') && modalAP().textContent.includes('B0200000001') && modalAP().textContent.includes(num2(410)));
+  const factura = impresos.slice(-1)[0];
+  check('el ticket lleva NCF, ITBIS y QR', factura && factura.body.includes('B0200000001') && factura.body.includes('FACTURA DE CONSUMO') && factura.body.includes('<svg') && factura.body.includes('Repuestos El Pistón'));
+  botonModal('Nueva venta').click(); await wait();
+  check('la caja queda vacía', caja('#apcLineas').textContent.includes('Venta vacía') && window.rcGestion.db.ajustes.apNcf.B02.siguiente === 2);
+  $('.nav-item[data-view="tablero"]').click(); await wait();
+  check('el panel muestra la venta de hoy y lo más vendido', $('#apPanel .ap-graf-col') !== null && $('#apPanel .stat-grid').textContent.includes(num2(590)) && $('#apPanel').textContent.includes('Filtro de aceite'));
+
+  // Cliente con crédito y precio de mayorista
+  $('.nav-item[data-view="apclientes"]').click(); await wait();
+  $('[data-view="apclientes"] .mgmt-actions [data-act="ap-nuevo-cliente"]').click(); await wait();
+  set('mf-nombre', 'Taller Méndez'); $('#mf-tipoPrecio').value = 'mayor'; $('#mf-credito').checked = true; set('mf-diasCredito', '15');
+  await submit();
+  check('cliente de la tienda con crédito', $('#tableApClientes').textContent.includes('Taller Méndez') && $('#tableApClientes').textContent.includes('Mayorista'));
+  $('#tableApClientes [data-act="ap-vender-cliente"]').click(); await wait();
+  check('"Venderle en caja" pone al cliente', caja('#apcCliente').textContent.includes('Taller Méndez'));
+  caja('#apcGrid .apc-prod:not(.agotado)').click(); await wait();
+  check('precio de mayorista para el cliente', caja('#apcCobrar').textContent.includes(num2(250)));
+  caja('#apcCobrar').click(); await wait(200);
+  modalAP().querySelector('[data-credito]').click(); await wait();
+  botonModal('Cobrar sin imprimir').click(); await wait(500);
+  check('venta a crédito', modalAP() && modalAP().textContent.includes('A crédito'));
+  botonModal('Nueva venta').click(); await wait();
+  $('.nav-item[data-view="apclientes"]').click(); await wait();
+  check('el cliente debe la factura', $('#tableApClientes').textContent.includes(num2(250)) && $('#apClientesStats').textContent.includes(num2(250)));
+  $('#tableApClientes [data-act="ap-abonar"]').click(); await wait();
+  await submit(); await wait(200);
+  check('abono salda la cuenta e imprime recibo', !$('#tableApClientes [data-act="ap-abonar"]') && impresos.slice(-1)[0].body.includes('RECIBO DE ABONO'));
+
+  // Cotización: se guarda y luego se factura desde la caja
+  $('.nav-item[data-view="caja"]').click(); await wait();
+  caja('[data-act="modo"][data-id="cotizacion"]').click(); await wait();
+  caja('#apcGrid .apc-prod:not(.agotado)').click(); await wait();
+  caja('#apcCobrar').click(); await wait(400);
   $('.nav-item[data-view="ventas"]').click(); await wait();
-  document.querySelector('#tableVentas [data-act="ap-anular-venta"]').click(); await wait();
-  check('anular pide confirmación', (noticeText() || '').includes('vuelven al inventario'));
-  await okNotice(); await wait(300);
-  check('factura anulada', $('#tableVentas').textContent.includes('Anulada'));
+  $('#ventasTabs [data-tab="cotizaciones"]').click(); await wait();
+  check('cotización guardada', $('#tableVentas').textContent.includes('000001') && $('#tableVentas').textContent.includes('Vigente'));
+  $('#tableVentas [data-act="ap-cot-a-caja"]').click(); await wait();
+  check('"Facturar" carga la cotización en la caja', document.body.dataset.activeView === 'caja' && caja('#apcLineas').textContent.includes('Filtro de aceite') && caja('[data-act="modo"][data-id="factura"]').classList.contains('activo'));
+  caja('[data-act="vaciar"]').click(); await wait();
+  await okNotice();
+
+  // Devolución con nota de crédito (B04)
+  $('.nav-item[data-view="ventas"]').click(); await wait();
+  $('#ventasTabs [data-tab="facturas"]').click(); await wait();
+  check('facturas del mes con su NCF', $('#tableVentas').textContent.includes('B0200000001') && $('#ventasStats').textContent.includes('ITBIS'));
+  [...document.querySelectorAll('#tableVentas tbody tr')].find(tr => tr.textContent.includes('B0200000001')).querySelector('[data-act="ap-devolucion"]').click(); await wait();
+  set('mf-dev_0', '1'); set('mf-motivo', 'No le sirvió al vehículo');
+  await submit(); await wait(200);
+  check('devolución con nota de crédito B04', window.rcGestion.db.apdevoluciones.length === 1 && window.rcGestion.db.apdevoluciones[0].ncf === 'B0400000001' && impresos.slice(-1)[0].body.includes('NOTA DE CRÉDITO'));
+  [...document.querySelectorAll('#tableVentas tbody tr')].find(tr => tr.textContent.includes('B0200000001')).querySelector('[data-act="ap-anular-venta"]').click(); await wait();
+  check('con devoluciones no se anula', (noticeText() || '').includes('devoluciones'));
+  await okNotice();
   $('.nav-item[data-view="inventario"]').click(); await wait();
-  check('anular devuelve la existencia', stockDe('FIL-0231') === '12');
+  check('existencia tras ventas y devolución', stockDe('FIL-0231') === '10');
+  filaDe('FIL-0231').querySelector('[data-act="ap-movimientos"]').click(); await wait();
+  check('movimientos del producto: compra, ventas y devolución', modalAP().textContent.includes('Compra No. 1') && modalAP().textContent.includes('Factura No. 1') && modalAP().textContent.includes('Devolución No. 1') && modalAP().textContent.includes('-2'));
+  botonModal('Cerrar').click(); await wait();
+
+  // Cerrar turno contando el efectivo: fondo 1000 + venta 590 + abono 250 − devolución 295 = 1545
+  $('.nav-item[data-view="caja"]').click(); await wait();
+  caja('[data-act="cerrar-turno"]').click(); await wait();
+  modalAP().querySelector('[data-den="1000"][data-d="1"]').click();
+  modalAP().querySelector('[data-den="500"][data-d="1"]').click(); await wait();
+  check('el cierre muestra el faltante (con permiso de cuadre)', modalAP().querySelector('[data-res]').textContent.includes('Faltante') && modalAP().querySelector('[data-res]').textContent.includes(num2(45)));
+  botonModal('Cerrar turno').click(); await wait();
+  await okNotice(); await wait(300);
+  const turno = window.rcGestion.db.apturnos[0];
+  check('turno cerrado con su cuadre', turno.cerrado && turno.contado === 1500 && turno.esperado === 1545 && turno.diferencia === -45 && caja('#apcBarra').textContent.includes('Caja cerrada') &&
+    impresos.slice(-1)[0].body.includes('CIERRE DE CAJA'));
+
+  // Permisos internos: sin ellos, no se ven precios de costo, descuentos ni el cuadre
+  document.dispatchEvent(new CustomEvent('rc-plan', { detail:{ plan:'completo', modulos: todasLasVistas, rol:'' } })); await wait();
+  $('.nav-item[data-view="inventario"]').click(); await wait();
+  check('sin "Ver costos": el inventario no muestra el costo', !$('#tableProductos thead').textContent.includes('Costo') && !$('#invStats').textContent.includes('Valor al costo'));
+  filaDe('FIL-0231').querySelector('[data-act="ap-vender"]').click(); await wait();
+  check('sin "Aplicar descuentos": no hay botón de descuento', caja('#apcBtnDesc').hidden);
+  caja('.apc-linea-info').click(); await wait();
+  check('sin "Cambiar precios": la línea no deja cambiar el precio', modalAP().querySelector('[data-campo="precio"]') === null);
+  botonModal('Cancelar').click(); await wait();
+  caja('[data-act="vaciar"]').click(); await wait(); await okNotice();
+  $('.nav-item[data-view="tablero"]').click(); await wait();
+  check('sin "Configurar la tienda": no aparece el botón', $('[data-view="tablero"] [data-act="ap-config-tienda"]').hidden);
+
   document.dispatchEvent(new KeyboardEvent('keydown', { key:'k', ctrlKey:true, bubbles:true })); await wait();
   set('buscarInput', 'corolla'); await wait();
   check('la búsqueda global encuentra piezas por vehículo', $('#buscarResultados').textContent.includes('Producto') && $('#buscarResultados').textContent.includes('Filtro de aceite'));
@@ -1823,6 +1939,7 @@
   $('#buscarOverlay').classList.remove('show');
   document.dispatchEvent(new CustomEvent('rc-plan', { detail:{ plan:'completo' } })); await wait();
   $('.nav-item[data-view="resumen"]').click(); await wait();
+  window.rcGestion.printHtml = printHtmlReal;
 
   // ---------- Licencia: plan "solo redactor" y "completo" ----------
   const gateLic = $('#licenseGate');
@@ -1933,8 +2050,8 @@
 
   // Licencia solo de Autopartes (una tienda de repuestos)
   await activarLic('CLAVE-TIENDA', { ok:true, token: window.__TOKENS.tienda });
-  check('licencia de tienda: solo Autopartes y Configuración', navVisibles().join(',') === 'inventario,ventas,compras,proveedores,configuracion' &&
-    ['inventario', 'configuracion'].includes(document.body.dataset.activeView) && [...document.querySelectorAll('.side-nav .nav-label')].filter(l => !l.hidden).map(l => l.textContent).join(',') === 'Autopartes');
+  check('licencia de tienda: solo Autopartes y Configuración', navVisibles().join(',') === 'tablero,caja,ventas,inventario,configuracion' &&
+    ['tablero', 'inventario', 'configuracion'].includes(document.body.dataset.activeView) && [...document.querySelectorAll('.side-nav .nav-label')].filter(l => !l.hidden).map(l => l.textContent).join(',') === 'Autopartes');
   check('el menú dice "Autopartes"', $('.side-nav .brand .sub').textContent === 'Autopartes');
   document.dispatchEvent(new KeyboardEvent('keydown', { key:'k', ctrlKey:true, bubbles:true })); await wait();
   $('#buscarInput').value = 'a'; $('#buscarInput').dispatchEvent(new Event('input', { bubbles:true })); await wait();

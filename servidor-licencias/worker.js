@@ -40,8 +40,10 @@
 //  - Valor (Value):
 //      {}                         -> todas las secciones menos Autopartes
 //      {"plan":"redactor"}        -> solo el redactor (forma antigua)
-//      {"modulos":["inventario","ventas","compras","proveedores","configuracion"]}
-//                                 -> solo la sección Autopartes (una tienda de repuestos)
+//      {"modulos":["tablero","caja","ventas","apclientes","inventario","compras","proveedores","configuracion"]}
+//                                 -> solo Autopartes (una tienda de repuestos), sin
+//                                    permisos especiales: añade los "ap-..." que quieras
+//                                    (ap-descuentos, ap-anular, ap-costos...)
 //      {"rol":"vendedor"}         -> tu clave: administra todas las demás
 //  La primera vez, crea a mano tu propia clave con {"rol":"vendedor"} y
 //  actívala en tu programa; las demás ya se crean desde Configuración.
@@ -56,11 +58,14 @@
 // Secciones del programa (las vistas del menú).
 const MODULOS = ['resumen', 'propietarios', 'edificios', 'unidades', 'inquilinos', 'contratos', 'mantenimiento',
   'cobros', 'gastos', 'liquidaciones', 'balance', 'reportes', 'clientes', 'casos', 'agenda',
-  'inventario', 'ventas', 'compras', 'proveedores', 'redactor', 'configuracion'];
+  'tablero', 'caja', 'ventas', 'apclientes', 'inventario', 'compras', 'proveedores',
+  // Permisos dentro de Autopartes (no son vistas).
+  'ap-descuentos', 'ap-precios', 'ap-credito', 'ap-anular', 'ap-devoluciones', 'ap-costos', 'ap-ajustes', 'ap-cuadre', 'ap-tienda',
+  'redactor', 'configuracion'];
 const ROLES = ['vendedor', 'admin'];
 // Autopartes se da aparte: una licencia sin lista ("todas") no la incluye.
 // Se da poniéndola en "modulos" (desde Usuarios y permisos).
-const APARTE = ['inventario', 'ventas', 'compras', 'proveedores'];
+const APARTE = MODULOS.filter(x => ['tablero', 'caja', 'ventas', 'apclientes', 'inventario', 'compras', 'proveedores'].includes(x) || x.startsWith('ap-'));
 const POR_DEFECTO = MODULOS.filter(x => !APARTE.includes(x));
 
 export default {

@@ -154,6 +154,53 @@ ipcMain.handle('rc-print', async (event, payload) => {
   }
 });
 
+// ---------------------------------------------------------------
+// Impresión directa (caja de Autopartes): el ticket o la factura va a la
+// impresora elegida en la configuración de la tienda, sin diálogo ni
+// navegador, como en cualquier punto de venta. html es un documento
+// completo; anchoMm (58 u 80) es el ancho del rollo: el alto se mide del
+// contenido para no gastar papel. Sin anchoMm, la hoja es pageSize.
+// ---------------------------------------------------------------
+ipcMain.handle('rc-impresoras', async (event) => {
+  try {
+    const lista = await event.sender.getPrintersAsync();
+    return lista.map(p => ({ nombre: p.name, descripcion: p.displayName || p.description || p.name, predeterminada: !!p.isDefault }));
+  } catch (err) {
+    writeLog('rc-impresoras ERROR:', err.message);
+    return [];
+  }
+});
+
+ipcMain.handle('rc-print-directo', async (event, payload) => {
+  const o = payload || {};
+  const html = String(o.html || '');
+  if (!html.trim()) return { ok: false, error: 'sin-contenido' };
+  const anchoMm = [58, 80].includes(Number(o.anchoMm)) ? Number(o.anchoMm) : 0;
+  const tmp = path.join(os.tmpdir(), 'rc-ticket-' + Date.now() + '.html');
+  let win = null;
+  try {
+    fs.writeFileSync(tmp, html, 'utf8');
+    win = new BrowserWindow({ show: false, width: anchoMm ? Math.round(anchoMm * 96 / 25.4) : 816, height: 800,
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
+    await win.loadFile(tmp);
+    let pageSize = PAPELES[o.pageSize] ? o.pageSize : 'Letter';
+    if (anchoMm) {
+      const altoPx = await win.webContents.executeJavaScript('document.documentElement.scrollHeight');
+      pageSize = { width: anchoMm * 1000, height: Math.max(60000, Math.round((Number(altoPx) * 25.4 / 96 + 6) * 1000)) };
+    }
+    return await new Promise((resolve) => {
+      win.webContents.print({ silent: true, deviceName: String(o.impresora || ''), printBackground: true, margins: { marginType: 'none' }, pageSize },
+        (ok, motivo) => resolve(ok ? { ok: true } : { ok: false, error: motivo || 'no se pudo imprimir' }));
+    });
+  } catch (err) {
+    writeLog('rc-print-directo ERROR:', err.message);
+    return { ok: false, error: err.message };
+  } finally {
+    if (win && !win.isDestroyed()) win.destroy();
+    fs.unlink(tmp, () => {});
+  }
+});
+
 // Documento HTML completo para imprimir o convertir a PDF: página del
 // tamaño elegido (@page) con los márgenes del redactor (2 cm por defecto)
 // y la misma tipografía y espaciado que la hoja del editor, para que cada

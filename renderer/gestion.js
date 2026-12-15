@@ -137,7 +137,7 @@
   // ---------- Datos ----------
   const LOCAL_KEY = 'renthouse.datos.v1';
   const COLLECTIONS = ['propietarios', 'edificios', 'unidades', 'inquilinos', 'contratos', 'pagos', 'gastos', 'liquidaciones', 'casos', 'eventos', 'reparaciones', 'actas', 'clientes',
-    'productos', 'ventas', 'compras', 'proveedores'];
+    'productos', 'ventas', 'compras', 'proveedores', 'apclientes', 'apdevoluciones', 'apturnos'];
   // Las que debe traer cualquier respaldo; pagos y gastos se añadieron
   // después, así que un respaldo anterior puede no tenerlas.
   const REQUIRED_COLLECTIONS = ['edificios', 'unidades', 'inquilinos', 'contratos'];
@@ -147,7 +147,7 @@
   let loadFailed = false;
 
   function emptyDb(){ return { version:1, propietarios:[], edificios:[], unidades:[], inquilinos:[], contratos:[], pagos:[], gastos:[], liquidaciones:[], casos:[], eventos:[], reparaciones:[], actas:[], clientes:[],
-    productos:[], ventas:[], compras:[], proveedores:[], ajustes:{} }; }
+    productos:[], ventas:[], compras:[], proveedores:[], apclientes:[], apdevoluciones:[], apturnos:[], ajustes:{} }; }
 
   // Configuración guardada con los datos (db.ajustes): datos del despacho y
   // valores que se proponen al crear registros. Lo que no esté configurado
@@ -706,7 +706,8 @@
     inquilinos:'Inquilinos', contratos:'Contratos', mantenimiento:'Mantenimiento',
     cobros:'Cobros', gastos:'Gastos', liquidaciones:'Liquidaciones', balance:'Balance', reportes:'Reportes',
     casos:'Casos', clientes:'Clientes', agenda:'Agenda',
-    inventario:'Inventario', ventas:'Ventas', compras:'Compras', proveedores:'Proveedores',
+    tablero:'Panel de la tienda', caja:'Caja', ventas:'Ventas', apclientes:'Clientes de la tienda',
+    inventario:'Inventario', compras:'Compras', proveedores:'Proveedores',
     configuracion:'Configuración',
     redactor:'Redactor de contratos'
   };
@@ -722,10 +723,17 @@
   const VISTAS_PLAN_REDACTOR = ['redactor', 'configuracion'];
   // Autopartes se da aparte: una licencia con "todas las secciones" (sin
   // lista) no la ve, salvo el vendedor.
-  const SECCIONES_APARTE = ['inventario', 'ventas', 'compras', 'proveedores'];
+  // Permisos dentro de Autopartes: no son vistas, pero se dan igual que
+  // una sección (en "modulos" de la licencia).
+  const PERMISOS_AP = {
+    'ap-descuentos':'Aplicar descuentos', 'ap-precios':'Cambiar precios al vender', 'ap-credito':'Vender a crédito y cobrar abonos',
+    'ap-anular':'Anular facturas', 'ap-devoluciones':'Devoluciones', 'ap-costos':'Ver costos y ganancias',
+    'ap-ajustes':'Ajustar existencia', 'ap-cuadre':'Ver el cuadre al cerrar caja', 'ap-tienda':'Configurar la tienda (NCF, impresora)'
+  };
+  const SECCIONES_APARTE = ['tablero', 'caja', 'ventas', 'apclientes', 'inventario', 'compras', 'proveedores'].concat(Object.keys(PERMISOS_AP));
   function normalizarPermisos(d){
     const o = typeof d === 'string' ? { plan: d } : (d || {});
-    let modulos = Array.isArray(o.modulos) ? o.modulos.filter(v => VIEW_TITLES[v]) : null;
+    let modulos = Array.isArray(o.modulos) ? o.modulos.filter(v => VIEW_TITLES[v] || PERMISOS_AP[v]) : null;
     if (!modulos && o.plan === 'redactor') modulos = VISTAS_PLAN_REDACTOR.slice();
     return { modulos: modulos && modulos.length ? modulos : null, rol: o.rol === 'vendedor' || o.rol === 'admin' ? o.rol : '' };
   }
@@ -4969,7 +4977,7 @@
       if (pg) out.push({ tipo:'Recibo', titulo:'Recibo No. ' + String(n).padStart(5, '0'), sub:fmtDate(pg.fecha) + ' · ' + fmtMoney(pg.monto, pg.moneda), abrir: () => openPagoForm(pg.id) });
     }
     buscadoresExtra.forEach(fn => { try { fn(coincide, out, q); } catch (err) { /* no crítico */ } });
-    const VISTA_DE = { Producto:'inventario', Venta:'ventas', Proveedor:'proveedores', Inquilino:'inquilinos', Propietario:'propietarios', Cliente:'clientes', Edificio:'edificios', Apartamento:'unidades', Contrato:'contratos', Caso:'casos', Recibo:'cobros' };
+    const VISTA_DE = { Producto:'inventario', Venta:'ventas', Proveedor:'proveedores', 'Cliente de la tienda':'apclientes', Inquilino:'inquilinos', Propietario:'propietarios', Cliente:'clientes', Edificio:'edificios', Apartamento:'unidades', Contrato:'contratos', Caso:'casos', Recibo:'cobros' };
     return out.filter(x => vistaPermitida(VISTA_DE[x.tipo])).slice(0, 40);
   }
 
@@ -6428,14 +6436,15 @@
     ['Gestión', ['resumen', 'propietarios', 'edificios', 'unidades', 'inquilinos', 'contratos', 'mantenimiento']],
     ['Finanzas', ['cobros', 'gastos', 'liquidaciones', 'balance', 'reportes']],
     ['Legal', ['clientes', 'casos', 'agenda']],
-    ['Autopartes', ['inventario', 'ventas', 'compras', 'proveedores']],
+    ['Autopartes', ['tablero', 'caja', 'ventas', 'apclientes', 'inventario', 'compras', 'proveedores']],
+    ['Autopartes: permisos', Object.keys(PERMISOS_AP)],
     ['Documentos', ['redactor']],
     ['Sistema', ['configuracion']]
   ];
   const TODAS_SECCIONES = GRUPOS_SECCIONES.flatMap(g => g[1]);
   // Lo que significa una clave sin lista de secciones.
   const SECCIONES_POR_DEFECTO = TODAS_SECCIONES.filter(v => !SECCIONES_APARTE.includes(v));
-  const NOMBRE_SECCION = (v) => v === 'redactor' ? 'Redactor' : VIEW_TITLES[v];
+  const NOMBRE_SECCION = (v) => v === 'redactor' ? 'Redactor' : VIEW_TITLES[v] || PERMISOS_AP[v];
   const ERRORES_LICENCIA = { 'sin-conexion':'No hay conexión con el servidor de licencias.', forbidden:'Esta licencia no puede administrar claves.',
     limit_reached:'Ya creaste todos los usuarios que permite tu licencia.', bad_request:'El servidor no entendió la solicitud.' };
   let usuariosCfg = { datos:null, cargando:false, error:'' };
@@ -7133,6 +7142,9 @@
     esc, uid, normalize, byId, todayStr, fmtDate, fmtMoney, fmtNumber, plural, round2, monthOf, fmtPeriodo, addMonthsP, MESES, METODOS_PAGO,
     vistaPermitida: (v) => vistaPermitida(v),
     vistaActiva: () => activeView,
+    // Un permiso interno de Autopartes (PERMISOS_AP) o una sección.
+    permiso: (p) => vistaPermitida(p),
+    nombreLicencia: () => localStorage.getItem('rc_license_key') || '',
     registrarVista(nombre, render){ vistasExtra[nombre] = render; if (activeView === nombre) renderActive(); },
     registrarContador(clave, fn){ contadoresExtra[clave] = fn; },
     registrarBuscador(fn){ buscadoresExtra.push(fn); },

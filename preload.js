@@ -29,7 +29,11 @@ contextBridge.exposeInMainWorld('rcPrint', {
   print: (payload) => ipcRenderer.invoke('rc-print', payload),
   // Mismo payload; pregunta dónde guardar. Devuelve { ok, path, name } o { ok:false, canceled|error }.
   pdf: (payload) => ipcRenderer.invoke('rc-pdf', payload),
-  openLastPdf: () => ipcRenderer.invoke('rc-pdf-open')
+  openLastPdf: () => ipcRenderer.invoke('rc-pdf-open'),
+  // Caja de Autopartes: impresoras instaladas e impresión sin diálogo.
+  // directo({ html, impresora, anchoMm, pageSize }) -> { ok, error }
+  impresoras: () => ipcRenderer.invoke('rc-impresoras'),
+  directo: (payload) => ipcRenderer.invoke('rc-print-directo', payload)
 });
 
 // Carpeta de trabajo del redactor (documentos .doc y subcarpeta Modelos).
