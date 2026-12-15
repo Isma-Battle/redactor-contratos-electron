@@ -321,6 +321,9 @@ ipcMain.handle('rc-data-save', (event, data) => {
   return { ok: true };
 });
 
+// Cuenta (correo y contraseña) y sincronización con el servidor: cuenta-main.js.
+require('./cuenta-main')({ app, ipcMain, safeStorage, writeLog, dataFilePath, dataBackupPath });
+
 // ---------------------------------------------------------------
 // Respaldo automático: una copia de los datos por día, en
 // <carpeta de trabajo>/Respaldos (o en la carpeta de datos de la app

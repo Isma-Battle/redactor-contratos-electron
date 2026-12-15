@@ -32,6 +32,7 @@
     },
     "files": [
       "main.js",
+      "cuenta-main.js",
       "licencia-publica.pem",
       "licencia-publica-vps.pem",
       "xlsx-writer.js",

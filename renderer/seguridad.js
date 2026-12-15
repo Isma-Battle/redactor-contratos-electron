@@ -5,8 +5,8 @@
   // (SHA-256, sal aleatoria) en localStorage de este equipo.
   //
   // Es un control de acceso, no cifrado: los datos siguen en disco sin
-  // cifrar. Si se olvida el PIN, se puede desbloquear con la clave de
-  // licencia de la aplicación (y entonces se quita el PIN).
+  // cifrar. Si se olvida el PIN, se puede desbloquear con la contraseña de
+  // la cuenta (lo comprueba el servidor; entonces se quita el PIN).
   // ---------------------------------------------------------------
   const ui = window.rcUI;
   const $ = (id) => document.getElementById(id);
@@ -74,10 +74,10 @@
   function setModoLicencia(valor){
     modoLicencia = valor;
     lockInput.value = '';
-    lockInput.placeholder = valor ? 'Clave de licencia' : 'PIN';
+    lockInput.placeholder = valor ? 'Contraseña de tu cuenta' : 'PIN';
     lockInput.setAttribute('inputmode', valor ? 'text' : 'numeric');
-    lockMsg.textContent = valor ? 'Escribe la clave de licencia de la aplicación. Se quitará el PIN y podrás crear uno nuevo.' : 'Introduce tu PIN para continuar.';
-    forgotBtn.textContent = valor ? 'Volver a usar el PIN' : '¿Olvidaste el PIN? Usa tu clave de licencia';
+    lockMsg.textContent = valor ? 'Escribe la contraseña de tu cuenta. Se quitará el PIN y podrás crear uno nuevo.' : 'Introduce tu PIN para continuar.';
+    forgotBtn.textContent = valor ? 'Volver a usar el PIN' : '¿Olvidaste el PIN? Usa la contraseña de tu cuenta';
     lockStatus.textContent = '';
     lockInput.focus();
   }
@@ -113,9 +113,15 @@
     lockBtn.disabled = true;
     try {
       if (modoLicencia) {
-        let clave = '';
-        try { clave = localStorage.getItem('rc_license_key') || ''; } catch (err) { /* sin clave guardada */ }
-        if (clave && valor.trim() === clave.trim()) {
+        // La contraseña de la cuenta (la comprueba el servidor: hace falta internet).
+        const r = window.rcCuenta ? await window.rcCuenta.verificarClave(valor) : { ok:false, reason:'offline' };
+        if (r && (r.reason === 'offline' || r.reason === 'locked' || r.reason === 'session_expired')) {
+          lockStatus.className = 'license-status err';
+          lockStatus.textContent = r.reason === 'offline' ? 'Hace falta conexión a internet para comprobar la contraseña.'
+            : r.reason === 'locked' ? 'Demasiados intentos con esa cuenta. Prueba en unos minutos.' : 'La sesión terminó: cierra y vuelve a abrir el programa para entrar.';
+          return;
+        }
+        if (r && r.ok) {
           localStorage.removeItem(KEY);
           unlock();
           actualizarBotones();
@@ -134,7 +140,7 @@
         fallos = 0;
         lockStatus.textContent = 'Demasiados intentos. Espera 30 segundos.';
       } else {
-        lockStatus.textContent = modoLicencia ? 'Esa no es la clave de licencia de este equipo.' : 'PIN incorrecto.';
+        lockStatus.textContent = modoLicencia ? 'Esa no es la contraseña de tu cuenta.' : 'PIN incorrecto.';
       }
       lockInput.focus();
     } finally {

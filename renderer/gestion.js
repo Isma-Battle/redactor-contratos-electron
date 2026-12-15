@@ -145,6 +145,9 @@
   // Si los datos guardados no se pudieron leer, no se guarda nada encima
   // para no reemplazar el archivo con una base vacía.
   let loadFailed = false;
+  // Se resuelve cuando init() terminó de cargar los datos (lo espera sync.js).
+  let datosListosOk;
+  const datosListos = new Promise(r => { datosListosOk = r; });
 
   function emptyDb(){ return { version:1, propietarios:[], edificios:[], unidades:[], inquilinos:[], contratos:[], pagos:[], gastos:[], liquidaciones:[], casos:[], eventos:[], reparaciones:[], actas:[], clientes:[],
     productos:[], ventas:[], compras:[], proveedores:[], apclientes:[], apdevoluciones:[], apturnos:[], ajustes:{} }; }
@@ -264,6 +267,8 @@
         localStorage.setItem(LOCAL_KEY, JSON.stringify(db));
       }
       refreshBackupStatus();
+      // sync.js envía el cambio a la cuenta.
+      document.dispatchEvent(new Event('rc-datos-guardados'));
       return true;
     } catch (err) {
       await ui.showNotice('No se pudieron guardar los datos: ' + err.message, 'Error al guardar');
@@ -767,7 +772,7 @@
       document.querySelectorAll('.overlay.show').forEach(o => o.classList.remove('show'));
       if (!vistaPermitida(activeView)) showView(primeraVista());
     }
-    usuariosCfg = { datos:null, cargando:false, error:'' };
+    usuariosCfg = { empresaId:null, datos:null, empresas:null, cargando:false, error:'' };
     renderUsuariosCfg();
   }
   document.addEventListener('rc-plan', (e) => aplicarPlan(e.detail));
@@ -6428,10 +6433,12 @@
     }
   }
 
-  // ---------- Usuarios y permisos (Configuración) ----------
-  // Para un vendedor (todas las claves) o un administrador (las de sus
-  // empleados). Las claves y sus secciones viven en el servidor de
-  // licencias; cada persona ve los cambios la próxima vez que abre el programa.
+  // ---------- Mi cuenta y Usuarios y permisos (Configuración) ----------
+  // Las cuentas viven en el servidor de cuentas (servidor-cuentas/). El
+  // vendedor administra empresas (cada cliente) y sus usuarios; el dueño de
+  // una empresa ("admin"), los usuarios de la suya. Cada persona entra con
+  // su correo; los cambios de permisos le llegan al abrir el programa o en
+  // la siguiente renovación de su sesión.
   const GRUPOS_SECCIONES = [
     ['Gestión', ['resumen', 'propietarios', 'edificios', 'unidades', 'inquilinos', 'contratos', 'mantenimiento']],
     ['Finanzas', ['cobros', 'gastos', 'liquidaciones', 'balance', 'reportes']],
@@ -6442,126 +6449,271 @@
     ['Sistema', ['configuracion']]
   ];
   const TODAS_SECCIONES = GRUPOS_SECCIONES.flatMap(g => g[1]);
-  // Lo que significa una clave sin lista de secciones.
+  // Lo que significa "sin lista de secciones".
   const SECCIONES_POR_DEFECTO = TODAS_SECCIONES.filter(v => !SECCIONES_APARTE.includes(v));
   const NOMBRE_SECCION = (v) => v === 'redactor' ? 'Redactor' : VIEW_TITLES[v] || PERMISOS_AP[v];
-  const ERRORES_LICENCIA = { 'sin-conexion':'No hay conexión con el servidor de licencias.', forbidden:'Esta licencia no puede administrar claves.',
-    limit_reached:'Ya creaste todos los usuarios que permite tu licencia.', bad_request:'El servidor no entendió la solicitud.' };
-  let usuariosCfg = { datos:null, cargando:false, error:'' };
-
-  async function cargarUsuarios(){
-    if (!window.rcLicenciaAdmin || !permisos.rol) return;
-    usuariosCfg.cargando = true;
-    renderUsuariosCfg();
-    const r = await window.rcLicenciaAdmin.llamar('admin-listar');
-    usuariosCfg = { datos: r && r.ok ? r : null, cargando:false, error: r && r.ok ? '' : (ERRORES_LICENCIA[r && r.reason] || 'No se pudo cargar la lista (' + ((r && r.reason) || 'sin respuesta') + ').') };
-    renderUsuariosCfg();
-  }
+  const ERRORES_CUENTA = { offline:'No hay conexión con el servidor de cuentas.', forbidden:'Tu usuario no puede administrar esto.',
+    limit_reached:'Ya se crearon todos los usuarios que permite el plan de esta empresa.', email_taken:'Ese correo ya tiene cuenta.',
+    bad_email:'Ese correo no es válido.', bad_request:'El servidor no entendió la solicitud.', session_expired:'Tu sesión terminó. Vuelve a entrar.',
+    not_found:'No se encontró.', bad_credentials:'La contraseña actual no es correcta.', weak_password:'La contraseña debe tener al menos 8 caracteres.' };
+  const errorCuenta = (r) => ERRORES_CUENTA[r && r.reason] || 'No se pudo completar (' + ((r && r.reason) || 'sin respuesta') + ').';
+  const llamarAdmin = (accion, datos) => window.rcCuenta ? window.rcCuenta.admin(Object.assign({ accion }, datos || {})) : Promise.resolve({ ok:false, reason:'offline' });
+  // empresaId: la empresa que está mirando el vendedor (null = la lista de empresas).
+  let usuariosCfg = { empresaId:null, datos:null, empresas:null, cargando:false, error:'' };
 
   function seccionesTexto(m){
     if (!m) return 'Todas menos Autopartes';
     if (TODAS_SECCIONES.every(v => m.includes(v))) return 'Todas las secciones';
-    return plural(m.length, 'sección', 'secciones') + ': ' + m.map(NOMBRE_SECCION).join(', ');
+    return plural(m.length, 'sección', 'secciones') + ': ' + m.map(NOMBRE_SECCION).filter(Boolean).join(', ');
+  }
+  const cuando = (iso) => iso ? fmtDate(String(iso).slice(0, 10)) : 'nunca';
+
+  async function cargarUsuarios(){
+    if (!window.rcCuenta || !permisos.rol) return;
+    usuariosCfg.cargando = true;
+    renderUsuariosCfg();
+    const listaEmpresas = permisos.rol === 'vendedor' && !usuariosCfg.empresaId;
+    const r = listaEmpresas ? await llamarAdmin('empresas-listar') : await llamarAdmin('usuarios-listar', usuariosCfg.empresaId ? { empresaId: usuariosCfg.empresaId } : {});
+    if (listaEmpresas) { usuariosCfg.empresas = r && r.ok ? r.empresas : null; usuariosCfg.datos = null; }
+    else usuariosCfg.datos = r && r.ok ? r : null;
+    usuariosCfg.cargando = false;
+    usuariosCfg.error = r && r.ok ? '' : errorCuenta(r);
+    renderUsuariosCfg();
   }
 
-  // cargar: true al entrar en Configuración. La lista se pide también si la
-  // licencia se verifica con Configuración ya abierta (la última vista usada).
+  // cargar: true al entrar en Configuración.
   function renderUsuariosCfg(cargar){
+    renderCuentaCfg();
     const sec = $('cfgUsuarios');
     if (!sec) return;
-    sec.hidden = !permisos.rol;
-    if (!permisos.rol) return;
-    if ((cargar || activeView === 'configuracion') && !usuariosCfg.datos && !usuariosCfg.cargando && !usuariosCfg.error) { cargarUsuarios(); return; }
-    const d = usuariosCfg.datos;
+    sec.hidden = !permisos.rol || !window.rcCuenta;
+    if (sec.hidden) return;
     const vendedor = permisos.rol === 'vendedor';
-    const propios = d ? d.usuarios.filter(u => vendedor || u.owner === window.rcLicenciaAdmin.clave()) : [];
-    $('cfgUsuariosDesc').textContent = vendedor
-      ? 'Crea las claves de tus clientes y elige qué secciones ve cada una. Un administrador puede crear las de sus empleados, dentro de lo que le diste.'
-      : 'Crea las claves de tus empleados y elige qué secciones ve cada uno.' + (d ? ' Usuarios: ' + propios.length + ' de ' + d.maxUsuarios + '.' : '');
-    $('cfgUsuariosNuevo').disabled = !d || (!vendedor && propios.length >= d.maxUsuarios);
+    const viendoEmpresas = vendedor && !usuariosCfg.empresaId;
+    const tieneDatos = viendoEmpresas ? usuariosCfg.empresas : usuariosCfg.datos;
+    if ((cargar || activeView === 'configuracion') && !tieneDatos && !usuariosCfg.cargando && !usuariosCfg.error) { cargarUsuarios(); return; }
     const lista = $('cfgUsuariosLista');
-    if (usuariosCfg.error) { lista.innerHTML = '<div class="no-fields">' + esc(usuariosCfg.error) + ' <button type="button" class="link-btn" data-act="usr-recargar">Reintentar</button></div>'; return; }
-    if (usuariosCfg.cargando || !d) { lista.innerHTML = '<div class="no-fields">Cargando...</div>'; return; }
-    const nombreDe = (clave) => (d.usuarios.find(u => u.clave === clave) || {}).nombre || clave;
-    lista.innerHTML = propios.length
+    const nuevo = $('cfgUsuariosNuevo');
+    nuevo.textContent = viendoEmpresas ? '+ Nueva empresa' : '+ Nuevo usuario';
+    if (viendoEmpresas) {
+      $('cfgUsuariosDesc').textContent = 'Cada cliente es una empresa con sus usuarios y sus datos, separados de las demás. Elige qué secciones tiene y cuántos usuarios y equipos puede usar.';
+      nuevo.disabled = false;
+    } else {
+      const d = usuariosCfg.datos;
+      const empleados = d ? d.usuarios.filter(u => !u.rol).length : 0;
+      $('cfgUsuariosDesc').textContent = (vendedor && d ? 'Usuarios de ' + d.empresa.nombre + '. ' : 'Crea los usuarios de tu equipo: cada uno entra con su correo y ve solo las secciones que marques. ') +
+        (d ? 'Usuarios: ' + empleados + ' de ' + d.maxUsuarios + '.' : '');
+      nuevo.disabled = !d || (!vendedor && empleados >= d.maxUsuarios);
+    }
+    const volver = vendedor && usuariosCfg.empresaId ? '<button type="button" class="link-btn usr-volver" data-act="usr-volver">← Todas las empresas</button>' : '';
+    if (usuariosCfg.error) { lista.innerHTML = volver + '<div class="no-fields">' + esc(usuariosCfg.error) + ' <button type="button" class="link-btn" data-act="usr-recargar">Reintentar</button></div>'; return; }
+    if (usuariosCfg.cargando || !tieneDatos) { lista.innerHTML = volver + '<div class="no-fields">Cargando...</div>'; return; }
+
+    if (viendoEmpresas) {
+      const es = usuariosCfg.empresas;
+      lista.innerHTML = es.length
+        ? '<table class="data-table compact usr-tabla"><thead><tr><th>Empresa</th><th>Secciones</th><th>Uso</th><th>Estado</th><th></th></tr></thead><tbody>' +
+          es.map(e => '<tr' + (e.suspendida ? ' class="usr-suspendida"' : '') + '><td><span class="cell-main">' + esc(e.nombre) + '</span>' + (e.notas ? '<span class="cell-sub">' + esc(e.notas) + '</span>' : '') + '</td>' +
+            '<td class="usr-secciones">' + esc(seccionesTexto(e.modulos)) + '</td>' +
+            '<td>' + esc(plural(e.usuarios, 'usuario', 'usuarios')) + ' · ' + esc(plural(e.registros, 'registro', 'registros')) +
+              '<span class="cell-sub">Límite: ' + esc(e.maxUsuarios) + ' empleados' + (e.maxEquipos ? ', ' + esc(e.maxEquipos) + ' equipos' : '') + '</span>' +
+              '<span class="cell-sub">Último ingreso: ' + esc(cuando(e.ultimoIngreso)) + '</span></td>' +
+            '<td>' + (e.suspendida ? badge('vencido', 'Suspendida') : badge('vigente', 'Activa')) + '</td>' +
+            '<td><div class="row-actions"><button type="button" class="btn-panel" data-act="usr-empresa" data-id="' + esc(e.id) + '">Usuarios</button>' +
+              '<button type="button" class="btn-panel" data-act="emp-editar" data-id="' + esc(e.id) + '">Editar</button>' +
+              rowMenu([{ act:'emp-suspender', id:e.id, label: e.suspendida ? 'Reactivar' : 'Suspender', danger: !e.suspendida }]) + '</div></td></tr>').join('') + '</tbody></table>'
+        : emptyState('Sin empresas', 'Crea la cuenta de tu primer cliente.');
+      return;
+    }
+    const d = usuariosCfg.datos;
+    lista.innerHTML = volver + (d.usuarios.length
       ? '<table class="data-table compact usr-tabla"><thead><tr><th>Usuario</th><th>Secciones</th><th>Estado</th><th></th></tr></thead><tbody>' +
-        propios.map(u => '<tr' + (u.suspendida ? ' class="usr-suspendida"' : '') + '><td><span class="cell-main">' + esc(u.nombre || '(sin nombre)') + '</span>' +
-            '<span class="cell-sub"><code class="usr-clave">' + esc(u.clave) + '</code> <button type="button" class="link-btn" data-act="usr-copiar" data-id="' + esc(u.clave) + '">Copiar</button></span>' +
-            (u.rol === 'admin' ? '<span class="cell-sub">' + badge('proximo', 'Administrador') + ' ' + u.usuarios + ' de ' + u.maxUsuarios + ' usuarios</span>' : '') +
-            (vendedor && u.owner ? '<span class="cell-sub">Empleado de ' + esc(nombreDe(u.owner)) + '</span>' : '') + '</td>' +
-          '<td class="usr-secciones">' + esc(seccionesTexto(u.modulos)) + '</td>' +
-          '<td>' + (u.suspendida ? badge('vencido', 'Suspendida') : u.activada ? badge('vigente', 'Activada') + '<span class="cell-sub">' + esc(fmtDate((u.activadaEl || '').slice(0, 10))) + '</span>' : badge('finalizado', 'Sin activar')) + '</td>' +
-          '<td><div class="row-actions"><button type="button" class="btn-panel" data-act="usr-editar" data-id="' + esc(u.clave) + '">Permisos</button>' +
-            '<button type="button" class="' + (u.suspendida ? 'btn-brass' : 'btn-wine') + '" data-act="usr-suspender" data-id="' + esc(u.clave) + '">' + (u.suspendida ? 'Reactivar' : 'Suspender') + '</button>' +
-            (u.activada ? rowMenu([{ act:'usr-liberar', id:u.clave, label:'Liberar equipo' }]) : '') +
-          '</div></td></tr>').join('') + '</tbody></table>'
-      : emptyState('Sin usuarios', vendedor ? 'Crea la clave de tu primer cliente.' : 'Crea la clave de tu primer empleado.');
+        d.usuarios.map(u => {
+          const yo = u.id === d.yo;
+          const fijo = yo || (!vendedor && (u.rol === 'admin' || u.rol === 'vendedor'));
+          return '<tr' + (u.suspendido ? ' class="usr-suspendida"' : '') + '><td><span class="cell-main">' + esc(u.nombre || u.email) + (yo ? ' (tú)' : '') + '</span>' +
+              '<span class="cell-sub">' + esc(u.email) + '</span>' +
+              (u.rol ? '<span class="cell-sub">' + badge('proximo', u.rol === 'vendedor' ? 'Vendedor' : 'Dueño / administrador') + '</span>' : '') +
+              (u.debeCambiar ? '<span class="cell-sub">' + badge('por-vencer', 'Con contraseña temporal') + '</span>' : '') + '</td>' +
+            '<td class="usr-secciones">' + esc(u.rol ? seccionesTexto(u.efectivos) : seccionesTexto(u.modulos || d.tope)) + '</td>' +
+            '<td>' + (u.suspendido ? badge('vencido', 'Suspendido') : badge('vigente', 'Activo')) +
+              '<span class="cell-sub">Último ingreso: ' + esc(cuando(u.ultimoIngreso)) + '</span>' +
+              (u.sesiones ? '<span class="cell-sub">' + esc(plural(u.sesiones, 'equipo con sesión', 'equipos con sesión')) + '</span>' : '') + '</td>' +
+            '<td>' + (fijo ? '' : '<div class="row-actions"><button type="button" class="btn-panel" data-act="usr-editar" data-id="' + esc(u.id) + '">Permisos</button>' +
+              '<button type="button" class="' + (u.suspendido ? 'btn-brass' : 'btn-wine') + '" data-act="usr-suspender" data-id="' + esc(u.id) + '">' + (u.suspendido ? 'Reactivar' : 'Suspender') + '</button>' +
+              rowMenu([{ act:'usr-clave', id:u.id, label:'Nueva contraseña temporal' }, { act:'usr-sesiones', id:u.id, label:'Cerrar sus sesiones' },
+                u.rol !== 'admin' && { act:'usr-borrar', id:u.id, label:'Eliminar', danger:true }]) + '</div>') + '</td></tr>';
+        }).join('') + '</tbody></table>'
+      : emptyState('Sin usuarios', 'Crea el primer usuario.'));
   }
 
-  function openUsuarioForm(clave){
+  // Muestra la contraseña temporal (y la copia) para dársela a la persona.
+  async function avisarTemporal(email, clave, titulo){
+    try { await navigator.clipboard.writeText(clave); } catch (err) { /* se puede escribir a mano */ }
+    await ui.showNotice('Correo: ' + email + '\nContraseña temporal: ' + clave + ' (copiada)\n\nDásela a la persona: al entrar la primera vez elegirá la suya. No se vuelve a mostrar.', titulo);
+  }
+
+  function camposSecciones(disponibles, actuales){
+    const grupos = GRUPOS_SECCIONES.map(([g, vs]) => [g, vs.filter(v => disponibles.includes(v))]).filter(([, vs]) => vs.length);
+    const values = {};
+    grupos.forEach(([g, vs]) => { values['sec_' + g] = vs.filter(v => actuales.includes(v)); });
+    return { grupos, values, fields: grupos.map(([g, vs]) => ({ name:'sec_' + g, label:g, type:'checks', full:true, options: vs.map(v => ({ value:v, label:NOMBRE_SECCION(v) })) })) };
+  }
+  const seccionesMarcadas = (grupos, v) => grupos.flatMap(([g]) => v['sec_' + g] || []);
+  const mismas = (a, b) => a.length === b.length && b.every(x => a.includes(x));
+
+  function openUsuarioForm(id){
     const d = usuariosCfg.datos;
     if (!d) return;
-    const u = clave ? d.usuarios.find(x => x.clave === clave) : null;
+    const u = id ? d.usuarios.find(x => x.id === id) : null;
     const vendedor = permisos.rol === 'vendedor';
-    // Un administrador solo reparte las secciones que él tiene.
-    const disponibles = d.modulos || TODAS_SECCIONES;
-    const actuales = u && u.modulos ? u.modulos : vendedor ? SECCIONES_POR_DEFECTO : disponibles;
-    const grupos = GRUPOS_SECCIONES.map(([g, vs]) => [g, vs.filter(v => disponibles.includes(v))]).filter(([, vs]) => vs.length);
-    const values = { nombre: u ? u.nombre : '', rol: u ? u.rol : '', maxUsuarios: u && u.maxUsuarios != null ? u.maxUsuarios : 5 };
-    grupos.forEach(([g, vs]) => { values['sec_' + g] = vs.filter(v => actuales.includes(v)); });
+    // Lo que se puede dar: lo de la empresa (y, para el dueño, lo suyo).
+    const disponibles = d.tope || (vendedor ? TODAS_SECCIONES : SECCIONES_POR_DEFECTO);
+    const s = camposSecciones(disponibles, u && u.modulos ? u.modulos : disponibles);
     openForm({
-      title: u ? 'Permisos de ' + (u.nombre || u.clave) : 'Nuevo usuario',
-      subtitle: u ? u.clave : 'Se crea una clave nueva para activar el programa en otra computadora.',
+      title: u ? 'Permisos de ' + (u.nombre || u.email) : 'Nuevo usuario',
+      subtitle: u ? u.email : 'Entrará con su correo y una contraseña temporal que le darás.',
       fields: [
-        { name:'nombre', label:'Nombre', placeholder: vendedor ? 'Cliente o despacho' : 'Empleado y puesto', required:true, full:true },
-        vendedor && { name:'rol', label:'Tipo', type:'select', options:[{ value:'', label:'Usuario' }, { value:'admin', label:'Administrador (crea los usuarios de su despacho)' }] },
-        vendedor && { name:'maxUsuarios', label:'Usuarios que puede crear', type:'number', min:0, max:500, step:1 },
+        { name:'nombre', label:'Nombre', placeholder:'Nombre y puesto', required:true },
+        !u && { name:'email', label:'Correo', type:'email', required:true },
+        vendedor && { name:'rol', label:'Tipo', type:'select', options:[{ value:'', label:'Usuario' }, { value:'admin', label:'Dueño / administrador (crea usuarios)' }] },
         { name:'_secciones', type:'heading', label:'Secciones que puede ver' },
-        ...grupos.map(([g, vs]) => ({ name:'sec_' + g, label:g, type:'checks', full:true, options: vs.map(v => ({ value:v, label:NOMBRE_SECCION(v) })) }))
+        ...s.fields
       ].filter(Boolean),
-      values,
-      afterRender: (root) => { const mx = root.querySelector('[name="maxUsuarios"]'); if (mx) mx.closest('div').hidden = values.rol !== 'admin'; },
-      onInput(root, name){ if (name === 'rol') root.querySelector('[name="maxUsuarios"]').closest('div').hidden = root.querySelector('[name="rol"]').value !== 'admin'; },
+      values: Object.assign({ nombre: u ? u.nombre : '', email:'', rol: u ? u.rol : '' }, s.values),
       async onSave(v){
-        const modulos = grupos.flatMap(([g]) => v['sec_' + g] || []);
-        if (!modulos.length) return 'Marca al menos una sección.';
-        const datos = { nombre: v.nombre, modulos: vendedor && modulos.length === SECCIONES_POR_DEFECTO.length && SECCIONES_POR_DEFECTO.every(x => modulos.includes(x)) ? null : modulos };
-        if (vendedor) Object.assign(datos, { rol: v.rol, maxUsuarios: v.maxUsuarios || 0 });
-        const r = await window.rcLicenciaAdmin.llamar(u ? 'admin-guardar' : 'admin-crear', u ? Object.assign({ clave: u.clave }, datos) : datos);
-        if (!r || !r.ok) return ERRORES_LICENCIA[r && r.reason] || 'No se pudo guardar (' + ((r && r.reason) || 'sin respuesta') + ').';
+        const marcadas = seccionesMarcadas(s.grupos, v);
+        if (!marcadas.length) return 'Marca al menos una sección.';
+        const datos = { nombre: v.nombre, modulos: mismas(marcadas, disponibles) ? null : marcadas };
+        if (vendedor) datos.rol = v.rol;
+        if (usuariosCfg.empresaId) datos.empresaId = usuariosCfg.empresaId;
+        const r = u ? await llamarAdmin('usuario-guardar', Object.assign({ id: u.id }, datos)) : await llamarAdmin('usuario-crear', Object.assign({ email: v.email }, datos));
+        if (!r || !r.ok) return errorCuenta(r);
         await cargarUsuarios();
-        if (!u) {
-          try { await navigator.clipboard.writeText(r.usuario.clave); } catch (err) { /* se puede copiar desde la lista */ }
-          ui.showNotice('Clave de ' + r.usuario.nombre + ': ' + r.usuario.clave + ' (copiada). Al activarla en su computadora verá solo las secciones marcadas.', 'Usuario creado');
-        } else {
-          mostrarGuardado('Permisos guardados. Se aplican la próxima vez que abra el programa.');
-        }
+        if (!u) setTimeout(() => avisarTemporal(r.usuario.email, r.claveTemporal, 'Usuario creado'), 50);
+        else mostrarGuardado('Permisos guardados. Se aplican al abrir el programa o al renovar su sesión.');
         return true;
       }
     });
   }
 
-  async function accionUsuario(accion, clave, datos){
-    const r = await window.rcLicenciaAdmin.llamar(accion, Object.assign({ clave }, datos));
-    if (!r || !r.ok) { await ui.showNotice(ERRORES_LICENCIA[r && r.reason] || 'No se pudo completar (' + ((r && r.reason) || 'sin respuesta') + ').', 'Usuarios y permisos'); return; }
-    await cargarUsuarios();
+  function openEmpresaForm(id){
+    const e = id ? (usuariosCfg.empresas || []).find(x => x.id === id) : null;
+    const s = camposSecciones(TODAS_SECCIONES, e && e.modulos ? e.modulos : SECCIONES_POR_DEFECTO);
+    openForm({
+      title: e ? 'Editar ' + e.nombre : 'Nueva empresa',
+      subtitle: e ? '' : 'Se crea la cuenta del dueño con una contraseña temporal.',
+      fields: [
+        { name:'nombre', label:'Nombre de la empresa', required:true, full:true },
+        !e && { name:'email', label:'Correo del dueño', type:'email', required:true },
+        !e && { name:'nombreUsuario', label:'Nombre del dueño' },
+        { name:'maxUsuarios', label:'Empleados que puede crear', type:'number', min:0, max:500, step:1 },
+        { name:'maxEquipos', label:'Equipos a la vez (0 = sin límite)', type:'number', min:0, max:500, step:1 },
+        { name:'notas', label:'Notas (plan, pago...)', full:true },
+        { name:'_secciones', type:'heading', label:'Secciones de la empresa' },
+        ...s.fields
+      ].filter(Boolean),
+      values: Object.assign({ nombre: e ? e.nombre : '', maxUsuarios: e ? e.maxUsuarios : 3, maxEquipos: e ? e.maxEquipos || 0 : 0, notas: e ? e.notas : '' }, s.values),
+      async onSave(v){
+        const marcadas = seccionesMarcadas(s.grupos, v);
+        if (!marcadas.length) return 'Marca al menos una sección.';
+        const datos = { nombre: v.nombre, modulos: mismas(marcadas, SECCIONES_POR_DEFECTO) ? null : marcadas, maxUsuarios: v.maxUsuarios || 0, maxEquipos: v.maxEquipos || 0, notas: v.notas || '' };
+        const r = e ? await llamarAdmin('empresa-guardar', Object.assign({ id: e.id }, datos)) : await llamarAdmin('empresa-crear', Object.assign({ email: v.email, nombreUsuario: v.nombreUsuario }, datos));
+        if (!r || !r.ok) return errorCuenta(r);
+        await cargarUsuarios();
+        if (!e) setTimeout(() => avisarTemporal(r.email, r.claveTemporal, 'Empresa creada'), 50);
+        else mostrarGuardado('Empresa guardada');
+        return true;
+      }
+    });
   }
 
+  async function accionAdmin(accion, datos){
+    const r = await llamarAdmin(accion, Object.assign(usuariosCfg.empresaId ? { empresaId: usuariosCfg.empresaId } : {}, datos));
+    if (!r || !r.ok) { await ui.showNotice(errorCuenta(r), 'Usuarios y permisos'); return null; }
+    await cargarUsuarios();
+    return r;
+  }
+  const usuarioDe = (id) => usuariosCfg.datos && usuariosCfg.datos.usuarios.find(x => x.id === id);
+
   bindActions($('cfgUsuarios'), {
-    'usr-nuevo': () => openUsuarioForm(null),
+    'usr-nuevo': () => (permisos.rol === 'vendedor' && !usuariosCfg.empresaId ? openEmpresaForm(null) : openUsuarioForm(null)),
     'usr-recargar': () => { usuariosCfg.error = ''; cargarUsuarios(); },
-    'usr-editar': (clave) => openUsuarioForm(clave),
-    'usr-copiar': async (clave) => { try { await navigator.clipboard.writeText(clave); mostrarGuardado('Clave copiada'); } catch (err) { /* sin portapapeles */ } },
-    'usr-liberar': async (clave) => {
-      if (await ui.showConfirmDialog('La clave ' + clave + ' dejará de estar ligada a su computadora y se podrá activar en otra. ¿Continuar?', 'Liberar equipo')) accionUsuario('admin-liberar', clave);
+    'usr-volver': () => { usuariosCfg = { empresaId:null, datos:null, empresas:null, cargando:false, error:'' }; cargarUsuarios(); },
+    'usr-empresa': (id) => { usuariosCfg = { empresaId:id, datos:null, empresas:usuariosCfg.empresas, cargando:false, error:'' }; cargarUsuarios(); },
+    'usr-editar': (id) => openUsuarioForm(id),
+    'emp-editar': (id) => openEmpresaForm(id),
+    'emp-suspender': async (id) => {
+      const e = (usuariosCfg.empresas || []).find(x => x.id === id);
+      if (!e) return;
+      if (!e.suspendida && !(await ui.showConfirmDialog('Nadie de "' + e.nombre + '" podrá abrir el programa hasta que la reactives. Sus datos se conservan. ¿Suspender?', 'Suspender empresa'))) return;
+      accionAdmin('empresa-guardar', { id, suspendida: !e.suspendida });
     },
-    'usr-suspender': async (clave) => {
-      const u = usuariosCfg.datos && usuariosCfg.datos.usuarios.find(x => x.clave === clave);
+    'usr-suspender': async (id) => {
+      const u = usuarioDe(id);
       if (!u) return;
-      if (!u.suspendida && !(await ui.showConfirmDialog('"' + (u.nombre || clave) + '" no podrá abrir el programa' + (u.rol === 'admin' ? ', ni sus empleados,' : '') + ' hasta que lo reactives. ¿Suspender?', 'Suspender'))) return;
-      accionUsuario('admin-guardar', clave, { suspendida: !u.suspendida });
+      if (!u.suspendido && !(await ui.showConfirmDialog('"' + (u.nombre || u.email) + '" no podrá entrar hasta que lo reactives, y se cierran sus sesiones abiertas. ¿Suspender?', 'Suspender'))) return;
+      accionAdmin('usuario-guardar', { id, suspendido: !u.suspendido });
+    },
+    'usr-clave': async (id) => {
+      const u = usuarioDe(id);
+      if (!u || !(await ui.showConfirmDialog('Se crea una contraseña temporal para ' + u.email + ' y se cierran sus sesiones. ¿Continuar?', 'Nueva contraseña'))) return;
+      const r = await accionAdmin('usuario-clave', { id });
+      if (r) avisarTemporal(u.email, r.claveTemporal, 'Nueva contraseña');
+    },
+    'usr-sesiones': async (id) => {
+      const u = usuarioDe(id);
+      if (u && await ui.showConfirmDialog('Se cierra la sesión de ' + u.email + ' en todos sus equipos: tendrá que volver a entrar. ¿Continuar?', 'Cerrar sesiones')) {
+        if (await accionAdmin('usuario-cerrar-sesiones', { id })) mostrarGuardado('Sesiones cerradas');
+      }
+    },
+    'usr-borrar': async (id) => {
+      const u = usuarioDe(id);
+      if (u && await ui.showConfirmDialog('¿Eliminar el usuario ' + u.email + '? Los datos de la empresa no se borran.', 'Eliminar usuario')) accionAdmin('usuario-borrar', { id });
     }
   });
+
+  // ---------- Mi cuenta ----------
+  function renderCuentaCfg(){
+    const sec = $('cfgCuenta');
+    if (!sec) return;
+    const c = window.rcCuentaActual;
+    sec.hidden = !c || !window.rcCuenta;
+    if (sec.hidden) return;
+    $('cfgCuentaNombre').textContent = (c.usuario && c.usuario.nombre ? c.usuario.nombre + ' · ' : '') + (c.empresa ? c.empresa.nombre : '');
+    $('cfgCuentaEmail').textContent = c.email + (c.usuario && c.usuario.rol === 'admin' ? ' · dueño / administrador' : c.usuario && c.usuario.rol === 'vendedor' ? ' · vendedor' : '');
+    const s = window.rcSync ? window.rcSync.estado() : null;
+    $('cfgCuentaSync').textContent = !s ? '—' : s.pausada ? 'En pausa. ' + (s.error || '')
+      : s.error ? s.error + (s.pendientes ? ' (' + plural(s.pendientes, 'cambio por enviar', 'cambios por enviar') + ')' : '')
+      : s.cuando ? 'Al día. Última vez: ' + s.cuando.toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' }) + '. Tus datos están en el servidor y en tus otros equipos.' : 'Conectando...';
+  }
+  bindActions($('cfgCuenta'), {
+    'cta-sync': async () => { if (window.rcSync) { await window.rcSync.ahora(); renderCuentaCfg(); } },
+    'cta-clave': () => openForm({
+      title: 'Cambiar contraseña',
+      fields: [{ name:'actual', label:'Contraseña actual', type:'password', required:true, full:true },
+        { name:'nueva', label:'Nueva contraseña (mínimo 8)', type:'password', required:true, full:true },
+        { name:'nueva2', label:'Repite la nueva', type:'password', required:true, full:true }],
+      values: {},
+      async onSave(v){
+        if (String(v.nueva).length < 8) return ERRORES_CUENTA.weak_password;
+        if (v.nueva !== v.nueva2) return 'Las contraseñas nuevas no coinciden.';
+        const r = await window.rcCuenta.cambiarClave({ actual: v.actual, nueva: v.nueva });
+        if (!r || !r.ok) return errorCuenta(r);
+        mostrarGuardado('Contraseña cambiada. Se cerraron tus sesiones en otros equipos.');
+        return true;
+      }
+    }),
+    'cta-salir': async () => {
+      const s = window.rcSync ? window.rcSync.estado() : null;
+      const aviso = s && (s.error || s.pendientes) ? ' Hay cambios que todavía no llegaron al servidor: se enviarán cuando vuelvas a entrar en este equipo.' : '';
+      if (!(await ui.showConfirmDialog('¿Cerrar la sesión en este equipo?' + aviso, 'Cerrar sesión'))) return;
+      if (window.rcSync) { if (!aviso) await window.rcSync.ahora(); window.rcSync.detener(); }
+      await window.rcCuenta.salir();
+      location.reload();
+    }
+  });
+  document.addEventListener('rc-cuenta', () => { if (activeView === 'configuracion') renderUsuariosCfg(); });
 
   // ---------- Respaldo automático (estado en el menú) ----------
   const backupBtn = $('backupStatus');
@@ -7144,7 +7296,9 @@
     vistaActiva: () => activeView,
     // Un permiso interno de Autopartes (PERMISOS_AP) o una sección.
     permiso: (p) => vistaPermitida(p),
-    nombreLicencia: () => localStorage.getItem('rc_license_key') || '',
+    // Para sync.js: cuándo están cargados los datos locales y si fallaron.
+    datosListos,
+    cargaFallida: () => loadFailed,
     registrarVista(nombre, render){ vistasExtra[nombre] = render; if (activeView === nombre) renderActive(); },
     registrarContador(clave, fn){ contadoresExtra[clave] = fn; },
     registrarBuscador(fn){ buscadoresExtra.push(fn); },
@@ -7154,6 +7308,7 @@
   // ---------- Inicio ----------
   (async function init(){
     await loadDb();
+    datosListosOk();
     let start = 'resumen';
     try { start = localStorage.getItem(VIEW_KEY) || 'resumen'; } catch (err) { /* no crítico */ }
     aplicarPapelRedactor();

@@ -636,13 +636,18 @@
   $('#pinLockInput').value = '1234';
   $('#pinLockBtn').click(); await wait(800);
   check('PIN correcto desbloquea', $('#pinLock').hidden && !document.querySelector('.app-shell').inert);
-  localStorage.setItem('rc_license_key', 'CLAVE-PRUEBA');
   $('#btnLockNow').click(); await wait();
   $('#pinForgot').click();
-  $('#pinLockInput').value = 'CLAVE-PRUEBA';
+  $('#pinLockInput').value = 'una-clave-cualquiera';
   $('#pinLockBtn').click(); await wait(500);
-  check('la clave de licencia desbloquea y quita el PIN', $('#pinLock').hidden && localStorage.getItem('renthouse.pin') === null);
-  await okNotice();
+  check('sin sesión de cuenta, la contraseña no quita el PIN', !$('#pinLock').hidden && localStorage.getItem('renthouse.pin') !== null && $('#pinLockStatus').textContent.includes('sesión'));
+  $('#pinForgot').click();
+  $('#pinLockInput').value = '1234';
+  $('#pinLockBtn').click(); await wait(800);
+  $('#btnPinSettings').click(); await wait();
+  $('#pinCurrent').value = '1234';
+  $('#pinRemove').click(); await wait(600);
+  check('quitar el PIN desde su configuración', $('#pinLock').hidden && localStorage.getItem('renthouse.pin') === null && $('#btnLockNow').hidden);
 
   // ---------- Autocompletar por documento ----------
   const sug = (campo) => ($('#docsug-' + campo) || {}).textContent || '';
@@ -1941,36 +1946,37 @@
   $('.nav-item[data-view="resumen"]').click(); await wait();
   window.rcGestion.printHtml = printHtmlReal;
 
-  // ---------- Licencia: plan "solo redactor" y "completo" ----------
+  // ---------- Cuenta: entrar con correo y contraseña ----------
+  // El servidor de cuentas es el simulado de run.js; la licencia "__prueba" lo controla.
   const gateLic = $('#licenseGate');
-  const fetchReal = window.fetch;
-  let respuestaLic = null;
-  let vpsCaido = null; // null = responde; 'red' = sin conexión; 502 = Caddy sin el contenedor
-  let respaldoLic = null;
-  const urlsLic = [];
-  window.fetch = async (url, opts) => {
-    if (!/workers\.dev|sslip\.io/.test(String(url))) return fetchReal(url, opts);
-    urlsLic.push(String(url));
-    if (respuestaLic === 'sin-red') throw new TypeError('Failed to fetch');
-    if (String(url).includes('sslip.io') && vpsCaido === 'red') throw new TypeError('Failed to fetch');
-    if (String(url).includes('sslip.io') && vpsCaido) return { status: vpsCaido, json: async () => { throw new SyntaxError('no es JSON'); } };
-    if (String(url).includes('workers.dev') && respaldoLic) return { status: 200, json: async () => respaldoLic };
-    return { status: 200, json: async () => respuestaLic };
-  };
-  localStorage.setItem('rc_device_id', 'equipo-prueba');
-  const activarLic = async (clave, resp) => {
-    respuestaLic = resp;
-    gateLic.classList.remove('gate-hidden');
-    $('#licenseKeyInput').value = clave;
-    $('#licenseActivateBtn').click(); await wait(500);
-  };
-  const navVisibles = () => [...document.querySelectorAll('.side-nav .nav-item[data-view]')].filter(b => b.offsetParent !== null).map(b => b.dataset.view);
+  const prueba = (d) => window.rcCuenta.vincular({ licencia:'__prueba', empresa: JSON.stringify(d || {}), email:'', clave:'', equipo:'' });
   const estadoLic = () => $('#licenseGateStatus').textContent;
+  const navVisibles = () => [...document.querySelectorAll('.side-nav .nav-item[data-view]')].filter(b => b.offsetParent !== null).map(b => b.dataset.view);
+  localStorage.setItem('rc_device_id', 'equipo-prueba');
+  const entrarCon = async (email, clave) => {
+    gateLic.classList.remove('gate-hidden');
+    [...gateLic.querySelectorAll('form')].forEach(f => { f.hidden = f.id !== 'gateEntrar'; });
+    $('#gateEmail').value = email;
+    $('#gateClave').value = clave;
+    $('#gateEntrarBtn').click(); await wait(700);
+  };
 
-  // El plan sale del token firmado, no de lo que diga la respuesta
-  await activarLic('CLAVE-RED', { ok:true, plan:'completo', token: window.__TOKENS.redactor });
-  check('licencia "redactor": abre solo el redactor', gateLic.classList.contains('gate-hidden') && document.body.dataset.plan === 'redactor' &&
+  check('la puerta pide correo y contraseña', !!$('#gateEmail') && $('#gateClave').type === 'password' && !$('#licenseKeyInput'));
+  await entrarCon('redactor@prueba.do', 'otra');
+  check('contraseña incorrecta: no abre y lo dice', !gateLic.classList.contains('gate-hidden') && /contraseña/i.test(estadoLic()));
+  await prueba({ caido:'red' });
+  await entrarCon('redactor@prueba.do', 'clave-redactor');
+  check('sin conexión con el servidor: lo dice', !gateLic.classList.contains('gate-hidden') && /conex/i.test(estadoLic()));
+  await prueba({ caido:502 });
+  await entrarCon('redactor@prueba.do', 'clave-redactor');
+  check('servidor con error 502: también "sin conexión"', !gateLic.classList.contains('gate-hidden') && /conex/i.test(estadoLic()));
+  await prueba({ caido:null });
+
+  // El plan sale del token firmado
+  await entrarCon('redactor@prueba.do', 'clave-redactor');
+  check('cuenta "solo redactor": abre solo el redactor', gateLic.classList.contains('gate-hidden') && document.body.dataset.plan === 'redactor' &&
     document.body.dataset.activeView === 'redactor' && navVisibles().join(',') === 'redactor,configuracion' && $('#btnBuscar').offsetParent === null);
+  check('la sesión no llega a la ventana', !JSON.stringify(window.rcCuentaActual).includes('ses-') && window.rcCuentaActual.email === 'redactor@prueba.do');
   $('.nav-item[data-view="cobros"]').click(); await wait();
   check('no se puede entrar a la gestión', document.body.dataset.activeView === 'redactor');
   document.dispatchEvent(new KeyboardEvent('keydown', { key:'k', ctrlKey:true, bubbles:true })); await wait();
@@ -1979,60 +1985,58 @@
   check('Configuración sin lo de gestión, con el papel', [...document.querySelectorAll('.solo-completo')].every(el => el.offsetParent === null) &&
     document.querySelector('[data-ajuste="papel"]').offsetParent !== null && document.querySelector('[data-ajuste="moneda"]').offsetParent === null &&
     document.querySelector('[data-ajuste="tema"], .cfg-swatch').offsetParent !== null);
+  check('"Mi cuenta" con su correo y la empresa', !$('#cfgCuenta').hidden && $('#cfgCuentaEmail').textContent.includes('redactor@prueba.do') && $('#cfgCuentaNombre').textContent.includes('Bufete de prueba'));
   $('#btnAyuda').click(); await wait();
   check('la ayuda ofrece solo el redactor', [...document.querySelectorAll('.tour-menu-grid [data-tour]')].filter(b => !b.hidden).map(b => b.dataset.tour).join(',') === 'general,redactor');
   document.querySelector('.tour-menu [data-tour="todo"]').click(); await wait();
   check('recorrido del plan redactor: 9 pasos, sin búsqueda', document.querySelector('.tour-cuenta').textContent === '1 de 9');
   document.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', bubbles:true })); await wait();
 
+  // Sincronización: los datos que había se suben a la cuenta
+  await window.rcSync.ahora(); await wait(300);
+  let srv = await prueba();
+  check('los datos del redactor se sincronizan con la cuenta', srv.llamadas.some(l => l.ruta === '/sync' && l.conSesion) && srv.registros > 0 && !window.rcSync.estado().error);
+  check('el indicador del menú dice que está al día', $('#syncStatus').dataset.estado === 'ok');
+
+  // ¿Olvidaste el PIN? Con la contraseña de la cuenta
+  $('#btnPinSettings').click(); await wait();
+  $('#pinNew').value = '2468'; $('#pinNew2').value = '2468';
+  $('#pinSetupSave').click(); await wait(800);
+  await okNotice();
+  $('#btnLockNow').click(); await wait();
+  $('#pinForgot').click();
+  $('#pinLockInput').value = 'no-es-esta';
+  $('#pinLockBtn').click(); await wait(500);
+  check('PIN olvidado: otra contraseña no lo quita', !$('#pinLock').hidden && $('#pinLockStatus').textContent.includes('contraseña'));
+  $('#pinLockInput').value = 'clave-redactor';
+  $('#pinLockBtn').click(); await wait(500);
+  check('la contraseña de la cuenta desbloquea y quita el PIN', $('#pinLock').hidden && localStorage.getItem('renthouse.pin') === null);
+  await okNotice();
+
   // Tokens que no valen
-  const [cuerpoTok, firmaTok] = window.__TOKENS.redactor.split('.');
-  const datosTok = JSON.parse(atob(cuerpoTok.replace(/-/g, '+').replace(/_/g, '/')));
-  const tokFalso = btoa(JSON.stringify(Object.assign(datosTok, { p:'completo' }))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') + '.' + firmaTok;
-  await activarLic('CLAVE-RED', { ok:true, plan:'completo', token: tokFalso });
+  await entrarCon('manipulado@prueba.do', 'clave-falsa');
   check('token manipulado: no abre', !gateLic.classList.contains('gate-hidden') && estadoLic().includes('firma válida'));
-  await activarLic('CLAVE-RED', { ok:true, token: window.__TOKENS.ajeno });
+  await entrarCon('ajeno@prueba.do', 'clave-ajena');
   check('token de otro equipo: no abre', !gateLic.classList.contains('gate-hidden') && estadoLic().includes('firma válida'));
-  await activarLic('CLAVE-RED', { ok:true, status:'verified' });
-  check('servidor sin firma (Worker sin actualizar): no abre', !gateLic.classList.contains('gate-hidden'));
-  await activarLic('CLAVE-RED', { ok:false, reason:'update_required' });
-  check('licencia que pide actualizar el programa', estadoLic().includes('última versión'));
-  check('y conserva la clave para después de actualizar', localStorage.getItem('rc_license_key') === 'CLAVE-RED');
-  await activarLic('CLAVE-RED', { ok:false, reason:'disabled' });
-  check('licencia suspendida: lo dice y conserva la clave', estadoLic().includes('suspendida') && localStorage.getItem('rc_license_key') === 'CLAVE-RED');
 
-  // Sin internet: vale el último token firmado de las últimas 12 horas
-  await activarLic('CLAVE-RED', { ok:true, token: window.__TOKENS.redactor });
-  await activarLic('CLAVE-RED', 'sin-red');
-  check('sin conexión, con token reciente: abre con su plan', gateLic.classList.contains('gate-hidden') && document.body.dataset.plan === 'redactor' && estadoLic().startsWith('Sin conexión'));
-  localStorage.setItem('rc_license_token', window.__TOKENS.viejo);
-  await activarLic('CLAVE-RED', 'sin-red');
-  check('sin conexión, con token de más de 12 horas: no abre', !gateLic.classList.contains('gate-hidden') && estadoLic().startsWith('No se pudo conectar'));
-
-  // Servidor principal (VPS) y respaldo (Cloudflare)
-  urlsLic.length = 0;
-  await activarLic('CLAVE-COMP', { ok:true, token: window.__TOKENS.completo });
-  check('la licencia se verifica en el VPS', urlsLic.length === 1 && urlsLic[0].includes('sslip.io'));
-  vpsCaido = 'red'; urlsLic.length = 0;
-  await activarLic('CLAVE-COMP', { ok:true, token: window.__TOKENS.completo });
-  check('VPS sin conexión: se verifica con Cloudflare', gateLic.classList.contains('gate-hidden') && urlsLic.join(',').includes('workers.dev') && estadoLic() === 'Licencia verificada.');
-  vpsCaido = 502;
-  await activarLic('CLAVE-COMP', { ok:true, token: window.__TOKENS.completo });
-  check('VPS con error 502: también usa Cloudflare', gateLic.classList.contains('gate-hidden') && estadoLic() === 'Licencia verificada.');
-  respaldoLic = { ok:false, reason:'invalid_key' };
-  await activarLic('CLAVE-COMP', 'x');
-  check('VPS caído y Cloudflare no conoce la clave: no la borra, usa el último token', localStorage.getItem('rc_license_key') === 'CLAVE-COMP' && !estadoLic().includes('no existe'));
-  vpsCaido = null; respaldoLic = null;
-
-  // Licencia completa: vuelve todo
-  await activarLic('CLAVE-COMP', { ok:true, plan:'completo', token: window.__TOKENS.completo });
-  check('licencia "completa": todo el menú', gateLic.classList.contains('gate-hidden') && document.body.dataset.plan === 'completo' && navVisibles().length === 17 && !navVisibles().includes('inventario') && $('#btnBuscar').offsetParent !== null);
+  // Cuenta completa: vuelve todo
+  await entrarCon('completo@prueba.do', 'clave-completo');
+  check('cuenta "completa": todo el menú', gateLic.classList.contains('gate-hidden') && document.body.dataset.plan === 'completo' && navVisibles().length === 17 && !navVisibles().includes('inventario') && $('#btnBuscar').offsetParent !== null);
   $('.nav-item[data-view="cobros"]').click(); await wait();
   check('y se puede entrar a la gestión', document.body.dataset.activeView === 'cobros');
+  window.rcGestion.db.propietarios.push({ id:'prop-sync', nombre:'Propietaria de la nube', telefono:'809-555-0101' });
+  await window.rcGestion.persist(); await window.rcSync.ahora(); await wait(300);
+  srv = await prueba();
+  check('con la gestión, también se suben sus datos', srv.colecciones.includes('propietarios') && srv.llamadas.some(l => l.ruta === '/sync' && l.cambios > 0) && !window.rcSync.estado().error);
+  await prueba({ inyectar:{ c:'propietarios', id:'prop-otro-equipo', datos:{ id:'prop-otro-equipo', nombre:'Creada en la otra caja' } } });
+  await window.rcSync.ahora(); await wait(400);
+  check('lo que se crea en otro equipo llega a este', window.rcGestion.db.propietarios.some(p => p.id === 'prop-otro-equipo' && p.nombre === 'Creada en la otra caja'));
+  $('.nav-item[data-view="propietarios"]').click(); await wait(300);
+  check('y se ve en la lista', $('[data-view="propietarios"].view').textContent.includes('Creada en la otra caja'));
 
-  // Secciones limitadas por la licencia (token con "m")
-  await activarLic('CLAVE-LIM', { ok:true, token: window.__TOKENS.limitado });
-  check('licencia con secciones: solo esas en el menú', gateLic.classList.contains('gate-hidden') && navVisibles().join(',') === 'casos,agenda,redactor,configuracion' &&
+  // Secciones limitadas por la cuenta
+  await entrarCon('limitado@prueba.do', 'clave-limitado');
+  check('cuenta con secciones: solo esas en el menú', gateLic.classList.contains('gate-hidden') && navVisibles().join(',') === 'casos,agenda,redactor,configuracion' &&
     document.body.dataset.activeView === 'casos' && document.body.dataset.plan === 'completo');
   check('sin los títulos de grupos vacíos', [...document.querySelectorAll('.side-nav .nav-label')].filter(l => !l.hidden).map(l => l.textContent).join(',') === 'Legal,Documentos');
   $('.nav-item[data-view="cobros"]').click(); await wait();
@@ -2043,14 +2047,14 @@
   document.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', bubbles:true })); await wait();
   $('#buscarOverlay').classList.remove('show');
   $('.nav-item[data-view="configuracion"]').click(); await wait(300);
-  check('sin rol: no ve "Usuarios y permisos"', $('#cfgUsuarios').hidden);
+  check('sin rol: no ve "Usuarios y permisos"', $('#cfgUsuarios').hidden && !$('#cfgCuenta').hidden);
   $('#btnAyuda').click(); await wait();
   check('la ayuda ofrece solo sus secciones', [...document.querySelectorAll('.tour-menu-grid [data-tour]')].filter(b => !b.hidden).map(b => b.dataset.tour).join(',') === 'general,casos,agenda,redactor');
   document.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', bubbles:true })); await wait();
 
-  // Licencia solo de Autopartes (una tienda de repuestos)
-  await activarLic('CLAVE-TIENDA', { ok:true, token: window.__TOKENS.tienda });
-  check('licencia de tienda: solo Autopartes y Configuración', navVisibles().join(',') === 'tablero,caja,ventas,inventario,configuracion' &&
+  // Cuenta solo de Autopartes (una tienda de repuestos)
+  await entrarCon('tienda@prueba.do', 'clave-tienda');
+  check('cuenta de tienda: solo Autopartes y Configuración', navVisibles().join(',') === 'tablero,caja,ventas,inventario,configuracion' &&
     ['tablero', 'inventario', 'configuracion'].includes(document.body.dataset.activeView) && [...document.querySelectorAll('.side-nav .nav-label')].filter(l => !l.hidden).map(l => l.textContent).join(',') === 'Autopartes');
   check('el menú dice "Autopartes"', $('.side-nav .brand .sub').textContent === 'Autopartes');
   document.dispatchEvent(new KeyboardEvent('keydown', { key:'k', ctrlKey:true, bubbles:true })); await wait();
@@ -2058,59 +2062,69 @@
   check('su búsqueda no trae datos de alquileres', !$('#buscarOverlay').textContent.match(/Inquilino|Edificio|Apartamento|Recibo|Propietario|Caso/));
   document.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', bubbles:true })); await wait();
   $('#buscarOverlay').classList.remove('show');
-  await activarLic('CLAVE-LIM', { ok:true, token: window.__TOKENS.limitado });
-  check('otra licencia: vuelve el subtítulo', $('.side-nav .brand .sub').textContent !== 'Autopartes');
+  await entrarCon('limitado@prueba.do', 'clave-limitado');
+  check('otra cuenta: vuelve el subtítulo', $('.side-nav .brand .sub').textContent !== 'Autopartes');
+
+  // Contraseña temporal: hay que cambiarla antes de entrar
+  await entrarCon('nueva@prueba.do', 'temp-1234-abcd');
+  check('contraseña temporal: pide una nueva', !gateLic.classList.contains('gate-hidden') && !$('#gateCambiar').hidden);
+  $('#camNueva').value = 'corta'; $('#camNueva2').value = 'corta';
+  $('#camGuardar').click(); await wait(400);
+  check('la nueva debe tener 8 caracteres', !$('#gateCambiar').hidden && $('#camStatus').textContent.includes('8'));
+  $('#camNueva').value = 'mi-clave-nueva'; $('#camNueva2').value = 'mi-clave-nueva';
+  $('#camGuardar').click(); await wait(700);
+  check('con la nueva, abre con sus secciones', gateLic.classList.contains('gate-hidden') && navVisibles().join(',') === 'agenda,redactor');
 
   // Administrador: crea y limita a sus empleados desde Configuración
-  const llamadasAdmin = [];
-  let usuariosSrv = [{ clave:'RH-AAAA-BBBB-CCCC', nombre:'Recepción', modulos:['agenda', 'redactor'], rol:'', owner:'CLAVE-ADM', maxUsuarios:null, usuarios:0, activada:true, activadaEl:'2026-11-01T10:00:00Z', suspendida:false }];
-  window.fetch = async (url, opts) => {
-    if (!/workers\.dev|sslip\.io/.test(String(url))) return fetchReal(url, opts);
-    const body = JSON.parse(opts.body);
-    if (!body.accion) return { json: async () => respuestaLic };
-    llamadasAdmin.push(body);
-    let r;
-    if (body.accion === 'admin-listar') r = { ok:true, rol:'admin', modulos:['clientes', 'casos', 'agenda', 'redactor', 'configuracion'], maxUsuarios:2, usuarios: usuariosSrv };
-    else if (body.accion === 'admin-crear') { const u = { clave:'RH-NUEV-ACLA-VE22', nombre: body.nombre, modulos: body.modulos, rol:'', owner:'CLAVE-ADM', maxUsuarios:null, usuarios:0, activada:false, activadaEl:'', suspendida:false }; usuariosSrv = usuariosSrv.concat(u); r = { ok:true, usuario:u }; }
-    else if (body.accion === 'admin-guardar') { usuariosSrv = usuariosSrv.map(u => u.clave === body.clave ? Object.assign({}, u, 'modulos' in body ? { modulos: body.modulos } : {}, 'suspendida' in body ? { suspendida: body.suspendida } : {}) : u); r = { ok:true, usuario: usuariosSrv.find(u => u.clave === body.clave) }; }
-    else r = { ok:true, usuario: usuariosSrv[0] };
-    return { json: async () => r };
-  };
-  await activarLic('CLAVE-ADM', { ok:true, token: window.__TOKENS.admin });
-  $('.nav-item[data-view="configuracion"]').click(); await wait(500);
-  check('administrador: "Usuarios y permisos" con sus empleados', !$('#cfgUsuarios').hidden && $('#cfgUsuariosLista').textContent.includes('Recepción') &&
-    $('#cfgUsuariosLista').textContent.includes('RH-AAAA-BBBB-CCCC') && $('#cfgUsuariosLista').textContent.includes('2 secciones: Agenda, Redactor') && $('#cfgUsuariosDesc').textContent.includes('Usuarios: 1 de 2'));
-  check('la petición va con su clave y su equipo', llamadasAdmin[0].accion === 'admin-listar' && llamadasAdmin[0].licenseKey === 'CLAVE-ADM' && llamadasAdmin[0].deviceId === 'equipo-prueba');
+  await entrarCon('admin@prueba.do', 'clave-admin');
+  $('.nav-item[data-view="configuracion"]').click(); await wait(600);
+  const adminLista = () => $('#cfgUsuariosLista').textContent;
+  check('administradora: "Usuarios y permisos" con sus empleados', !$('#cfgUsuarios').hidden && adminLista().includes('Recepción') &&
+    adminLista().includes('nueva@prueba.do') && adminLista().includes('2 secciones: Agenda, Redactor') && $('#cfgUsuariosDesc').textContent.includes('Usuarios: 1 de 2'));
+  srv = await prueba();
+  check('la petición va con su sesión', srv.llamadas.some(l => l.ruta === '/admin' && l.accion === 'usuarios-listar' && l.conSesion));
   $('#cfgUsuariosNuevo').click(); await wait(300);
   const opcionesSec = [...document.querySelectorAll('#mgmtFormFields input[type="checkbox"][name^="sec_"]')].map(x => x.value);
-  check('nuevo usuario: solo puede dar las secciones que él tiene', $('#mgmtFormTitle').textContent === 'Nuevo usuario' && opcionesSec.join(',') === 'clientes,casos,agenda,redactor,configuracion' && !$('#mf-rol'));
+  check('nuevo usuario: solo puede dar las secciones que ella tiene', $('#mgmtFormTitle').textContent === 'Nuevo usuario' && opcionesSec.join(',') === 'clientes,casos,agenda,redactor,configuracion' && !$('#mf-rol'));
   set('mf-nombre', 'Abogada asociada');
+  set('mf-email', 'abogada@prueba.do');
   document.querySelectorAll('#mgmtFormFields input[name^="sec_"]').forEach(x => { x.checked = ['casos', 'redactor'].includes(x.value); });
-  await submit(); await wait(500);
-  const creada = llamadasAdmin.find(b => b.accion === 'admin-crear');
-  check('crea la clave con esas secciones', !!creada && creada.nombre === 'Abogada asociada' && creada.modulos.join(',') === 'casos,redactor');
-  check('y muestra la clave nueva', (noticeText() || '').includes('RH-NUEV-ACLA-VE22'));
+  await submit(); await wait(600);
+  srv = await prueba();
+  const creada = srv.llamadas.find(l => l.accion === 'usuario-crear');
+  check('crea el usuario con esas secciones', !!creada && creada.nombre === 'Abogada asociada' && creada.email === 'abogada@prueba.do' && creada.modulos.join(',') === 'casos,redactor');
+  check('y muestra la contraseña temporal', (noticeText() || '').includes('tmp-aaaa-bbbb-cccc') && (noticeText() || '').includes('abogada@prueba.do'));
   await okNotice();
   check('el límite de usuarios desactiva "Nuevo usuario"', $('#cfgUsuariosNuevo').disabled && $('#cfgUsuariosDesc').textContent.includes('2 de 2'));
-  document.querySelector('#cfgUsuariosLista [data-act="usr-editar"][data-id="RH-AAAA-BBBB-CCCC"]').click(); await wait(300);
+  document.querySelector('#cfgUsuariosLista [data-act="usr-editar"][data-id="u-temp"]').click(); await wait(300);
   document.querySelectorAll('#mgmtFormFields input[name^="sec_"]').forEach(x => { x.checked = x.value === 'agenda'; });
-  await submit(); await wait(500);
-  const permisosGuardados = llamadasAdmin.find(b => b.accion === 'admin-guardar');
-  check('cambiar los permisos de un empleado', !!permisosGuardados && permisosGuardados.clave === 'RH-AAAA-BBBB-CCCC' && permisosGuardados.modulos.join(',') === 'agenda' && $('#cfgUsuariosLista').textContent.includes('1 sección: Agenda'));
-  document.querySelector('#cfgUsuariosLista [data-act="usr-suspender"][data-id="RH-AAAA-BBBB-CCCC"]').click(); await wait(200);
-  await okNotice(); await wait(400);
-  check('suspender a un empleado', llamadasAdmin.some(b => b.accion === 'admin-guardar' && b.suspendida === true) && $('#cfgUsuariosLista').textContent.includes('Suspendida'));
-  // El programa se abre con Configuración como última vista: la lista se pide sola.
-  const listadasAntes = llamadasAdmin.filter(b => b.accion === 'admin-listar').length;
-  await activarLic('CLAVE-ADM', { ok:true, token: window.__TOKENS.admin }); await wait(300);
-  check('verificar la licencia con Configuración abierta carga las claves', document.body.dataset.activeView === 'configuracion' &&
-    llamadasAdmin.filter(b => b.accion === 'admin-listar').length === listadasAntes + 1 && $('#cfgUsuariosLista').textContent.includes('Recepción'));
-  check('suspender y reactivar a la vista en cada clave', !!document.querySelector('#cfgUsuariosLista .row-actions > [data-act="usr-suspender"]') &&
-    document.querySelector('#cfgUsuariosLista [data-act="usr-suspender"][data-id="RH-AAAA-BBBB-CCCC"]').textContent === 'Reactivar');
-  await activarLic('CLAVE-COMP', { ok:true, plan:'completo', token: window.__TOKENS.completo });
-  check('al volver a la licencia completa, todo de nuevo y sin panel de usuarios', navVisibles().length === 17 && $('#cfgUsuarios').hidden);
-  window.fetch = fetchReal;
-  ['rc_license_key', 'rc_license_token'].forEach(k => localStorage.removeItem(k));
+  await submit(); await wait(600);
+  srv = await prueba();
+  const permisosGuardados = srv.llamadas.find(l => l.accion === 'usuario-guardar');
+  check('cambiar los permisos de un empleado', !!permisosGuardados && permisosGuardados.id === 'u-temp' && permisosGuardados.modulos.join(',') === 'agenda' && adminLista().includes('1 sección: Agenda'));
+  await okNotice();
+  document.querySelector('#cfgUsuariosLista [data-act="usr-suspender"][data-id="u-temp"]').click(); await wait(200);
+  await okNotice(); await wait(500);
+  srv = await prueba();
+  check('suspender a un empleado', srv.llamadas.some(l => l.accion === 'usuario-guardar' && l.suspendido === true) && adminLista().includes('Suspendido') &&
+    document.querySelector('#cfgUsuariosLista [data-act="usr-suspender"][data-id="u-temp"]').textContent === 'Reactivar');
+
+  // Le quitan el acceso: al renovar la sesión se cierra el programa
+  await prueba({ suspender:'admin@prueba.do' });
+  await window.rcCuentaRenovar(); await wait(300);
+  check('cuenta suspendida: vuelve a la puerta y lo dice', !gateLic.classList.contains('gate-hidden') && !$('#gateEntrar').hidden && /suspendid|desactivad|acceso/i.test(estadoLic()));
+
+  // Cerrar sesión
+  await entrarCon('completo@prueba.do', 'clave-completo');
+  check('al volver a la cuenta completa, todo de nuevo y sin panel de usuarios', navVisibles().length === 17 && $('#cfgUsuarios').hidden);
+  srv = await prueba();
+  const sesionesAntes = srv.llamadas.filter(l => l.ruta === '/cuenta/salir').length;
+  window.rcSync.detener();
+  await window.rcCuenta.salir();
+  srv = await prueba();
+  check('cerrar sesión avisa al servidor', srv.llamadas.filter(l => l.ruta === '/cuenta/salir').length === sesionesAntes + 1);
+  check('y ya no queda sesión en el equipo', (await window.rcCuenta.estado()).conectada === false);
+  gateLic.classList.add('gate-hidden');
 
   // Vista estrecha
   check('sin scroll horizontal', document.documentElement.scrollWidth <= window.innerWidth);

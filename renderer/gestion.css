@@ -1810,3 +1810,9 @@ body.ap-kiosco .apc{height:100vh;}
   .apc-prod, .apc-aviso, .ap-graf-bar{transition:none;}
 }
 .apc-cierre-der .apc-cobro-res{margin-top:10px;}
+
+/* Estado de la sincronización con la cuenta (sync.js) */
+.nav-sync{margin-bottom:6px;}
+.nav-sync[data-estado="warn"] .backup-dot{background:var(--warning); box-shadow:0 0 0 3px color-mix(in srgb, var(--warning) 20%, transparent);}
+.nav-sync[data-estado="err"] .backup-dot{background:var(--danger); box-shadow:0 0 0 3px color-mix(in srgb, var(--danger) 20%, transparent);}
+.nav-sync[data-estado=""] .backup-dot{background:var(--accent); box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);}

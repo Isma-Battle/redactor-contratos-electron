@@ -127,6 +127,22 @@ contextBridge.exposeInMainWorld('rcBackup', {
   open: () => ipcRenderer.invoke('rc-backup-open')
 });
 
+// Cuenta y sincronización (cuenta-main.js). La sesión nunca llega aquí:
+// la usa el proceso principal para hablar con el servidor de cuentas.
+contextBridge.exposeInMainWorld('rcCuenta', {
+  estado: () => ipcRenderer.invoke('rc-cuenta-estado'),
+  entrar: (d) => ipcRenderer.invoke('rc-cuenta-entrar', d),
+  vincular: (d) => ipcRenderer.invoke('rc-cuenta-vincular', d),
+  sesion: () => ipcRenderer.invoke('rc-cuenta-sesion'),
+  salir: () => ipcRenderer.invoke('rc-cuenta-salir'),
+  cambiarClave: (d) => ipcRenderer.invoke('rc-cuenta-cambiar-clave', d),
+  verificarClave: (clave) => ipcRenderer.invoke('rc-cuenta-verificar-clave', { clave }),
+  admin: (d) => ipcRenderer.invoke('rc-cuenta-admin', d),
+  sync: (d) => ipcRenderer.invoke('rc-sync', d),
+  syncEstado: () => ipcRenderer.invoke('rc-sync-estado'),
+  syncGuardar: (estado) => ipcRenderer.invoke('rc-sync-estado-guardar', estado)
+});
+
 // Datos de gestión (edificios, apartamentos, inquilinos, contratos),
 // guardados por main.js en un archivo JSON de la carpeta de datos de la app.
 contextBridge.exposeInMainWorld('rcData', {

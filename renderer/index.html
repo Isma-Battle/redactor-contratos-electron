@@ -907,7 +907,7 @@
     margin:0 0 18px;
     line-height:1.5;
   }
-  .license-card input[type="text"]{
+  .license-card input{
     width:100%;
     padding:10px 12px;
     border:1px solid var(--line);
@@ -918,6 +918,7 @@
     box-sizing:border-box;
   }
   .license-card button{width:100%;}
+  .license-card .gate-link{background:none; border:0; height:auto; margin-top:14px; font-size:.84rem; color:var(--accent); cursor:pointer;}
   .license-status{
     margin-top:12px;
     font-size:0.82rem;
@@ -1067,7 +1068,7 @@
     margin-bottom:10px;
   }
   .license-card p{color:var(--text-muted); margin-bottom:22px;}
-  .license-card input[type="text"]{
+  .license-card input{
     background:var(--surface-raised);
     color:var(--text);
     border:1px solid var(--border-strong);
@@ -1075,8 +1076,8 @@
     height:42px;
     margin-bottom:12px;
   }
-  .license-card input[type="text"]::placeholder{color:var(--text-faint);}
-  .license-card input[type="text"]:focus{outline:3px solid var(--focus); border-color:var(--accent);}
+  .license-card input::placeholder{color:var(--text-faint);}
+  .license-card input:focus{outline:3px solid var(--focus); border-color:var(--accent);}
   .license-card button{height:42px; border-radius:8px;}
   .license-status{color:var(--text-muted);}
 </style>
@@ -1084,35 +1085,72 @@
 </head>
 <body>
 <div class="license-gate" id="licenseGate">
-  <div class="license-card">
-    <h2>Activar Redactor de Contratos</h2>
-    <p>Introduce tu clave de licencia.</p>
-    <input type="text" id="licenseKeyInput" placeholder="Clave de licencia" autocomplete="off">
-    <button class="btn-brass" id="licenseActivateBtn">Activar</button>
-    <div class="license-status" id="licenseGateStatus"></div>
-  </div>
+  <form class="license-card" id="gateEntrar" autocomplete="on">
+    <h2>RentHouse</h2>
+    <p>Entra con tu cuenta.</p>
+    <input type="email" id="gateEmail" placeholder="Correo" autocomplete="username" required>
+    <input type="password" id="gateClave" placeholder="Contraseña" autocomplete="current-password" required>
+    <button type="submit" class="btn-brass" id="gateEntrarBtn">Entrar</button>
+    <button type="button" class="link-btn gate-link" id="gateIrVincular">¿Usabas una clave de licencia? Crea tu cuenta</button>
+    <div class="license-status" id="licenseGateStatus" role="status" aria-live="polite"></div>
+  </form>
+  <form class="license-card" id="gateVincular" hidden>
+    <h2>Crear tu cuenta</h2>
+    <p>Con la clave de licencia que ya usas en esta computadora. Los datos que tienes aquí se suben a tu cuenta y quedan disponibles en tus otros equipos.</p>
+    <input type="text" id="vinLicencia" placeholder="Clave de licencia" autocomplete="off" required>
+    <input type="text" id="vinNombre" placeholder="Tu nombre" autocomplete="name">
+    <input type="text" id="vinEmpresa" placeholder="Nombre del negocio (opcional)" autocomplete="organization">
+    <input type="email" id="vinEmail" placeholder="Correo (será tu usuario)" autocomplete="username" required>
+    <input type="password" id="vinClave" placeholder="Contraseña (mínimo 8 caracteres)" autocomplete="new-password" required>
+    <input type="password" id="vinClave2" placeholder="Repite la contraseña" autocomplete="new-password" required>
+    <button type="submit" class="btn-brass" id="vinCrear">Crear cuenta y entrar</button>
+    <button type="button" class="link-btn gate-link" id="gateVolver">Ya tengo cuenta</button>
+    <div class="license-status" id="vinStatus" role="status" aria-live="polite"></div>
+  </form>
+  <form class="license-card" id="gateCambiar" hidden>
+    <h2>Elige tu contraseña</h2>
+    <p>Entraste con una contraseña temporal. Elige la tuya para seguir.</p>
+    <input type="password" id="camNueva" placeholder="Nueva contraseña (mínimo 8 caracteres)" autocomplete="new-password" required>
+    <input type="password" id="camNueva2" placeholder="Repítela" autocomplete="new-password" required>
+    <button type="submit" class="btn-brass" id="camGuardar">Guardar y entrar</button>
+    <div class="license-status" id="camStatus" role="status" aria-live="polite"></div>
+  </form>
 </div>
 
 <script>
 (function(){
   // ---------------------------------------------------------------
-  // Verificación de licencia contra el servidor del VPS
-  // (servidor-licencias/vps). Si no se puede conectar con él (o su proxy
-  // responde 502/503/504), se prueba con el Worker de Cloudflare de antes,
-  // y su respuesta solo se usa si acepta la licencia: un rechazo de
-  // Cloudflare nunca borra la clave guardada. Administrar claves va solo
-  // al VPS. Cuando nadie use ya el Worker, deja WORKER_URL_RESPALDO = ''.
+  // Entrada con cuenta (correo y contraseña) en el servidor de cuentas
+  // (servidor-cuentas/, ver cuenta-main.js). El servidor devuelve un token
+  // firmado con las secciones de la persona; con él el programa abre sin
+  // internet hasta OFFLINE_GRACE_MS desde la última vez que se renovó.
+  // Quien venía con una clave de licencia la convierte en cuenta una vez
+  // ("Crear tu cuenta"): sus datos de esta computadora se suben a ella.
   // ---------------------------------------------------------------
-  const WORKER_URL = 'https://licencias.162-35-18-189.sslip.io';
-  const WORKER_URL_RESPALDO = 'https://editorcontrato.ninjaperrord.workers.dev';
-  const OFFLINE_GRACE_MS = 12 * 60 * 60 * 1000; // 12 horas de tolerancia sin internet
+  const OFFLINE_GRACE_MS = 7 * 24 * 60 * 60 * 1000; // 7 días sin internet
+  const $ = (id) => document.getElementById(id);
+  const gate = $('licenseGate');
+  const pasos = { entrar: $('gateEntrar'), vincular: $('gateVincular'), cambiar: $('gateCambiar') };
+  const MENSAJES = {
+    bad_credentials: 'Correo o contraseña incorrectos.',
+    locked: 'Demasiados intentos. Espera unos minutos e inténtalo de nuevo.',
+    disabled: 'Esta cuenta está suspendida. Contacta a quien te vendió el programa.',
+    device_limit: 'Tu cuenta ya se usa en todos los equipos que permite. Cierra la sesión en otro equipo o pide más equipos.',
+    offline: 'No se pudo conectar con el servidor. Revisa tu conexión a internet.',
+    rate_limited: 'Demasiados intentos desde esta conexión. Espera un minuto.',
+    invalid_key: 'Esa clave de licencia no existe.',
+    in_use_elsewhere: 'Esa clave está activada en otra computadora: crea la cuenta desde aquella.',
+    already_linked: 'Esa clave ya tiene cuenta. Entra con su correo y contraseña.',
+    email_taken: 'Ese correo ya tiene cuenta. Entra con él o usa otro.',
+    owner_not_linked: 'Primero debe crear su cuenta el dueño de la licencia (el administrador). Después podrás crear la tuya.',
+    weak_password: 'La contraseña debe tener al menos 8 caracteres.',
+    bad_email: 'Ese correo no es válido.',
+    missing_fields: 'Completa todos los campos.',
+    session_expired: 'Tu sesión terminó. Vuelve a entrar.'
+  };
+  const mensaje = (r) => MENSAJES[r && r.reason] || 'No se pudo completar (' + ((r && r.reason) || 'sin respuesta') + ').';
 
-  const gate = document.getElementById('licenseGate');
-  const gateInput = document.getElementById('licenseKeyInput');
-  const gateButton = document.getElementById('licenseActivateBtn');
-  const gateStatus = document.getElementById('licenseGateStatus');
-
-  function getOrCreateDeviceId(){
+  function deviceId(){
     let id = localStorage.getItem('rc_device_id');
     if (!id) {
       id = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : ('dev-' + Date.now() + '-' + Math.random().toString(36).slice(2));
@@ -1120,149 +1158,157 @@
     }
     return id;
   }
-
-  function showStatus(msg, kind){
-    gateStatus.textContent = msg;
-    gateStatus.className = 'license-status' + (kind ? ' ' + kind : '');
+  function mostrar(paso, foco){
+    gate.classList.remove('gate-hidden');
+    Object.entries(pasos).forEach(([k, el]) => { el.hidden = k !== paso; });
+    const f = foco ? $(foco) : pasos[paso].querySelector('input');
+    if (f) setTimeout(() => f.focus(), 30);
   }
-
-  // Abre la aplicación con lo que permite la licencia: gestion.js escucha
-  // 'rc-plan' ({ plan, modulos, rol }) y oculta las secciones no permitidas.
-  // modulos: lista de secciones (null = todas las del plan); rol: "vendedor"
-  // o "admin" administran claves en Configuración.
-  function unlockApp(v){
-    const permisos = { plan: v.plan, modulos: v.modulos || null, rol: v.rol || '' };
-    window.rcPlan = permisos.plan;
-    window.rcPermisos = permisos;
-    document.dispatchEvent(new CustomEvent('rc-plan', { detail: permisos }));
-    gate.classList.add('gate-hidden');
+  function estado(id, msg, kind){
+    $(id).textContent = msg || '';
+    $(id).className = 'license-status' + (kind ? ' ' + kind : '');
   }
-
-  // Administración de claves (Configuración -> Usuarios y permisos). El
-  // servidor solo la acepta de un vendedor o administrador, desde su equipo.
-  window.rcLicenciaAdmin = {
-    clave: () => localStorage.getItem('rc_license_key') || '',
-    async llamar(accion, datos){
-      try {
-        const res = await fetch(WORKER_URL, {
-          method: 'POST',
-          headers: {'Content-Type':'application/json'},
-          body: JSON.stringify(Object.assign({}, datos, { accion, licenseKey: localStorage.getItem('rc_license_key') || '', deviceId: getOrCreateDeviceId() }))
-        });
-        return await res.json();
-      } catch (err) {
-        return { ok: false, reason: 'sin-conexion' };
-      }
-    }
-  };
-
-  // Lanza un error si no hay conexión o el servidor no está disponible.
-  async function pedirLicencia(url, cuerpo){
-    const res = await fetch(url, { method: 'POST', headers: {'Content-Type':'application/json'}, body: cuerpo });
-    if ([502, 503, 504].includes(res.status)) throw new Error('servidor no disponible (' + res.status + ')');
-    return res.json();
-  }
-  async function verifyLicense(key, deviceId){
-    const cuerpo = JSON.stringify({ licenseKey: key, deviceId: deviceId, appVersion: window.rcApp ? window.rcApp.version : '', modulos: 1 });
-    try {
-      return await pedirLicencia(WORKER_URL, cuerpo);
-    } catch (err) {
-      if (!WORKER_URL_RESPALDO) throw err;
-      const r = await pedirLicencia(WORKER_URL_RESPALDO, cuerpo);
-      if (r && r.ok) {
-        if (window.rcLicencia && window.rcLicencia.registrar) window.rcLicencia.registrar('Licencia verificada con el servidor de respaldo (' + err.message + ')');
-        return r;
-      }
-      throw err;
-    }
-  }
+  const registrar = (t) => { if (window.rcLicencia && window.rcLicencia.registrar) window.rcLicencia.registrar(t); };
 
   // El plan solo se acepta con la firma del servidor (se comprueba en el
   // proceso principal). Fuera de la aplicación de escritorio no hay firma.
-  async function planDelToken(token, key, deviceId, maxEdadMs){
+  async function permisosDelToken(token, email, maxEdadMs){
     if (!window.rcLicencia) return { ok: true, plan: 'completo' };
-    return window.rcLicencia.verificar({ token, licenseKey: key, deviceId, maxEdadMs });
+    return window.rcLicencia.verificar({ token, licenseKey: email, deviceId: deviceId(), maxEdadMs });
   }
 
-  async function attemptValidation(key, silent){
-    if (WORKER_URL.indexOf('REEMPLAZA-ESTO') !== -1) {
-      showStatus('Falta configurar la URL del servidor de licencias en el código (WORKER_URL).', 'err');
+  // Abre la aplicación: gestion.js escucha 'rc-plan' ({ plan, modulos, rol })
+  // y oculta lo no permitido; sync.js escucha 'rc-cuenta' para sincronizar.
+  function abrir(v, cuenta){
+    const permisos = { plan: v.plan, modulos: v.modulos || null, rol: v.rol || '' };
+    window.rcPlan = permisos.plan;
+    window.rcPermisos = permisos;
+    window.rcCuentaActual = cuenta;
+    document.dispatchEvent(new CustomEvent('rc-plan', { detail: permisos }));
+    document.dispatchEvent(new CustomEvent('rc-cuenta', { detail: cuenta }));
+    gate.classList.add('gate-hidden');
+  }
+  // Tras entrar (o crear la cuenta): otra empresa en este equipo recarga
+  // con sus datos; una contraseña temporal pide cambiarla primero.
+  let pendiente = null;
+  async function trasEntrar(r, claveUsada, idEstado){
+    if (r.cambioDeEmpresa) { location.reload(); return; }
+    if (r.usuario.debeCambiar) { pendiente = { r, claveUsada }; mostrar('cambiar'); return; }
+    const v = await permisosDelToken(r.licencia, r.usuario.email, 0);
+    if (!v.ok) { estado(idEstado, 'El servidor respondió sin una firma válida (' + v.error + ').', 'err'); registrar('Cuenta: token rechazado: ' + v.error); return; }
+    // Ya no se usa la clave de licencia en este equipo.
+    localStorage.removeItem('rc_license_key');
+    localStorage.removeItem('rc_license_token');
+    abrir(v, { email: r.usuario.email, usuario: r.usuario, empresa: r.empresa, migrar: !!r.migrar });
+  }
+
+  pasos.entrar.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const email = $('gateEmail').value.trim(), clave = $('gateClave').value;
+    if (!email || !clave) { estado('licenseGateStatus', MENSAJES.missing_fields, 'err'); return; }
+    $('gateEntrarBtn').disabled = true;
+    estado('licenseGateStatus', 'Entrando...');
+    try {
+      const r = await window.rcCuenta.entrar({ email, clave, equipo: deviceId() });
+      if (!r || !r.ok) { estado('licenseGateStatus', mensaje(r), 'err'); return; }
+      estado('licenseGateStatus', '');
+      $('gateClave').value = '';
+      await trasEntrar(r, clave, 'licenseGateStatus');
+    } finally { $('gateEntrarBtn').disabled = false; }
+  });
+  pasos.vincular.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const d = { licencia: $('vinLicencia').value.trim(), nombre: $('vinNombre').value.trim(), empresa: $('vinEmpresa').value.trim(),
+      email: $('vinEmail').value.trim(), clave: $('vinClave').value, equipo: deviceId() };
+    if (!d.licencia || !d.email || !d.clave) { estado('vinStatus', MENSAJES.missing_fields, 'err'); return; }
+    if (d.clave.length < 8) { estado('vinStatus', MENSAJES.weak_password, 'err'); return; }
+    if (d.clave !== $('vinClave2').value) { estado('vinStatus', 'Las contraseñas no coinciden.', 'err'); return; }
+    $('vinCrear').disabled = true;
+    estado('vinStatus', 'Creando tu cuenta...');
+    try {
+      const r = await window.rcCuenta.vincular(d);
+      if (!r || !r.ok) { estado('vinStatus', mensaje(r), 'err'); return; }
+      estado('vinStatus', '');
+      await trasEntrar(r, d.clave, 'vinStatus');
+    } finally { $('vinCrear').disabled = false; }
+  });
+  pasos.cambiar.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const nueva = $('camNueva').value;
+    if (nueva.length < 8) { estado('camStatus', MENSAJES.weak_password, 'err'); return; }
+    if (nueva !== $('camNueva2').value) { estado('camStatus', 'Las contraseñas no coinciden.', 'err'); return; }
+    if (!pendiente) { mostrar('entrar'); return; }
+    $('camGuardar').disabled = true;
+    try {
+      const r = await window.rcCuenta.cambiarClave({ actual: pendiente.claveUsada, nueva });
+      if (!r || !r.ok) { estado('camStatus', mensaje(r), 'err'); return; }
+      const p = pendiente;
+      pendiente = null;
+      p.r.usuario.debeCambiar = false;
+      await trasEntrar(p.r, nueva, 'camStatus');
+    } finally { $('camGuardar').disabled = false; }
+  });
+  $('gateIrVincular').addEventListener('click', () => {
+    $('vinLicencia').value = $('vinLicencia').value || localStorage.getItem('rc_license_key') || '';
+    mostrar('vincular', $('vinLicencia').value ? 'vinNombre' : 'vinLicencia');
+  });
+  $('gateVolver').addEventListener('click', () => mostrar('entrar'));
+
+  // Al abrir: con sesión guardada se abre enseguida (aunque no haya
+  // internet) y se renueva en segundo plano.
+  async function renovar(email){
+    const r = await window.rcCuenta.sesion();
+    if (r && r.ok) {
+      const v = await permisosDelToken(r.licencia, r.usuario.email, 0);
+      if (v.ok) {
+        const antes = JSON.stringify(window.rcPermisos);
+        const cuenta = Object.assign({}, window.rcCuentaActual, { usuario: r.usuario, empresa: r.empresa });
+        window.rcCuentaActual = cuenta;
+        if (JSON.stringify({ plan: v.plan, modulos: v.modulos || null, rol: v.rol || '' }) !== antes) abrir(v, cuenta);
+      }
       return;
     }
-    const deviceId = getOrCreateDeviceId();
-    if (!silent) showStatus('Verificando licencia...', '');
-    gateButton.disabled = true;
-    try {
-      let result;
-      try {
-        result = await verifyLicense(key, deviceId);
-      } catch (err) {
-        // Sin conexión: vale el último token firmado, si es de las últimas 12 horas.
-        const token = localStorage.getItem('rc_license_token');
-        const v = token && localStorage.getItem('rc_license_key') === key ? await planDelToken(token, key, deviceId, OFFLINE_GRACE_MS) : null;
-        if (v && v.ok) {
-          showStatus('Sin conexión: usando la última verificación válida (tienes ' + Math.max(0, Math.round((OFFLINE_GRACE_MS - v.edadMs) / 3600000)) + 'h de margen).', '');
-          unlockApp(v);
-        } else {
-          showStatus('No se pudo conectar con el servidor de licencias. Revisa tu conexión a internet e inténtalo de nuevo.', 'err');
-        }
-        return;
-      }
-      if (result.ok) {
-        const v = await planDelToken(result.token, key, deviceId, 0);
-        if (!v.ok) {
-          // El código entre paréntesis dice qué revisar en el servidor:
-          // sin-token = Worker sin actualizar; firma-invalida = LICENSE_SIGNING_KEY
-          // no es la pareja de licencia-publica.pem; sin-clave-publica = falta el .pem en la app.
-          const motivo = !result.token ? 'sin-token' : v.error;
-          if (window.rcLicencia && window.rcLicencia.registrar) window.rcLicencia.registrar('Licencia rechazada: ' + motivo);
-          showStatus('El servidor de licencias respondió sin una firma válida (' + motivo + '). Contacta a quien te entregó la licencia.', 'err');
-          return;
-        }
-        localStorage.setItem('rc_license_key', key);
-        if (result.token) localStorage.setItem('rc_license_token', result.token);
-        localStorage.removeItem('rc_license_last_ok');
-        showStatus('Licencia verificada.', 'ok');
-        unlockApp(v);
-        return;
-      }
-      let msg = 'La clave de licencia no es válida.';
-      if (result.reason === 'in_use_elsewhere') msg = 'Esta licencia ya está activada en otro equipo. Contacta a quien te la entregó.';
-      if (result.reason === 'invalid_key') msg = 'Esa clave de licencia no existe.';
-      if (result.reason === 'update_required') msg = 'Esta licencia necesita la última versión del programa.';
-      if (result.reason === 'disabled') msg = 'Esta licencia está suspendida. Contacta a quien te la entregó.';
-      if (window.rcLicencia && window.rcLicencia.registrar) window.rcLicencia.registrar('Licencia rechazada por el servidor: ' + (result.reason || 'sin motivo'));
-      if (result.reason === 'server_misconfigured') {
-        // Fallo del servidor, no de la clave: se conserva para reintentar.
-        showStatus('El servidor de licencias no está bien configurado (server_misconfigured). Contacta a quien te entregó la licencia.', 'err');
-        return;
-      }
-      showStatus(msg, 'err');
-      // Si hay que actualizar o la licencia está suspendida, la clave sigue
-      // siendo suya: se conserva para que no tenga que volver a escribirla.
-      if (result.reason === 'update_required' || result.reason === 'disabled') return;
-      localStorage.removeItem('rc_license_key');
-      localStorage.removeItem('rc_license_token');
-    } finally {
-      gateButton.disabled = false;
+    if (r && (r.reason === 'session_expired' || r.reason === 'disabled')) {
+      // Le quitaron el acceso: se cierra el programa hasta que vuelva a entrar.
+      registrar('Cuenta: la sesión ya no es válida (' + r.reason + ')');
+      $('gateEmail').value = email || '';
+      estado('licenseGateStatus', mensaje(r), 'err');
+      document.dispatchEvent(new CustomEvent('rc-cuenta-cerrada'));
+      mostrar('entrar', 'gateClave');
     }
   }
+  window.rcCuentaRenovar = () => renovar(window.rcCuentaActual && window.rcCuentaActual.email);
 
-  gateButton.addEventListener('click', () => {
-    const key = gateInput.value.trim();
-    if (!key) { showStatus('Escribe tu clave de licencia.', 'err'); return; }
-    attemptValidation(key, false);
-  });
-  gateInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') gateButton.click();
-  });
-
-  // Si ya hay una clave guardada de una activación previa, reintenta sola
-  const storedKey = localStorage.getItem('rc_license_key');
-  if (storedKey) {
-    gateInput.value = storedKey;
-    attemptValidation(storedKey, true);
-  }
+  (async function iniciar(){
+    if (!window.rcCuenta) { abrir({ plan: 'completo' }, null); return; }
+    const e = await window.rcCuenta.estado();
+    if (e.conectada && e.licencia) {
+      const v = await permisosDelToken(e.licencia, e.email, OFFLINE_GRACE_MS);
+      if (v.ok && !(e.usuario && e.usuario.debeCambiar)) {
+        abrir(v, { email: e.email, usuario: e.usuario, empresa: e.empresa });
+        renovar(e.email);
+        return;
+      }
+      // Sin renovar hace más de 7 días: hace falta internet.
+      estado('licenseGateStatus', 'Verificando tu cuenta...');
+      const r = await window.rcCuenta.sesion();
+      if (r && r.ok && !r.usuario.debeCambiar) { estado('licenseGateStatus', ''); await trasEntrar(r, '', 'licenseGateStatus'); return; }
+      $('gateEmail').value = e.email;
+      mostrar('entrar', 'gateClave');
+      estado('licenseGateStatus', r && r.reason === 'offline'
+        ? 'Hace más de 7 días que este equipo no se conecta. Conéctate a internet para seguir.' : mensaje(r), 'err');
+      return;
+    }
+    $('gateEmail').value = e.email || '';
+    // Venía con clave de licencia: lo primero es crear la cuenta.
+    if (localStorage.getItem('rc_license_key')) {
+      $('vinLicencia').value = localStorage.getItem('rc_license_key');
+      mostrar('vincular', 'vinNombre');
+      estado('vinStatus', 'Ahora el programa funciona con cuentas: crea la tuya con tu clave (solo una vez).');
+      return;
+    }
+    mostrar('entrar', e.email ? 'gateClave' : 'gateEmail');
+  })();
 })();
 </script>
 
@@ -1389,6 +1435,10 @@
     <button type="button" class="nav-item nav-small" id="btnLockNow" title="Bloquear la aplicación ahora" hidden>
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/><circle cx="12" cy="16" r="1.2"/></svg>
       <span>Bloquear ahora</span>
+    </button>
+    <button type="button" class="nav-backup nav-sync" id="syncStatus" hidden>
+      <span class="backup-dot" aria-hidden="true"></span>
+      <span class="backup-text"><span>Cuenta en la nube</span><strong id="syncStatusText">—</strong></span>
     </button>
     <button type="button" class="nav-backup" id="backupStatus" hidden>
       <span class="backup-dot" aria-hidden="true"></span>
@@ -2019,6 +2069,22 @@
         </div>
       </section>
 
+      <section class="mgmt-card cfg-card cfg-wide" id="cfgCuenta" hidden>
+        <h3>Mi cuenta</h3>
+        <div class="cfg-row">
+          <div><strong id="cfgCuentaNombre">—</strong><span id="cfgCuentaEmail">—</span></div>
+          <button type="button" class="btn-panel" data-act="cta-clave">Cambiar contraseña</button>
+        </div>
+        <div class="cfg-row">
+          <div><strong>Sincronización</strong><span id="cfgCuentaSync">—</span></div>
+          <button type="button" class="btn-panel" data-act="cta-sync">Sincronizar ahora</button>
+        </div>
+        <div class="cfg-row">
+          <div><strong>Cerrar sesión</strong><span>Tus datos quedan en tu cuenta. Para volver a entrar necesitas tu correo y contraseña.</span></div>
+          <button type="button" class="btn-wine" data-act="cta-salir">Cerrar sesión</button>
+        </div>
+      </section>
+
       <section class="mgmt-card cfg-card cfg-wide" id="cfgUsuarios" hidden>
         <div class="cfg-card-head">
           <div><h3>Usuarios y permisos</h3><p class="cfg-desc" id="cfgUsuariosDesc"></p></div>
@@ -2503,7 +2569,7 @@
     <input type="password" id="pinLockInput" inputmode="numeric" autocomplete="off" maxlength="64" placeholder="PIN">
     <button type="button" class="btn-brass" id="pinLockBtn">Desbloquear</button>
     <div class="license-status" id="pinLockStatus"></div>
-    <button type="button" class="link-btn pin-forgot" id="pinForgot">¿Olvidaste el PIN? Usa tu clave de licencia</button>
+    <button type="button" class="link-btn pin-forgot" id="pinForgot">¿Olvidaste el PIN? Usa la contraseña de tu cuenta</button>
   </div>
 </div>
 
@@ -4940,6 +5006,7 @@
 <script src="vendor/jsQR.js"></script>
 <script src="autopartes.js"></script>
 <script src="autopartes-caja.js"></script>
+<script src="sync.js"></script>
 <script src="documentos.js"></script>
 <script src="seguridad.js"></script>
 <script src="tour.js"></script>

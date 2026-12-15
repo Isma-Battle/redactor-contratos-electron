@@ -1,0 +1,16 @@
+{
+  "name": "renthouse-cuentas",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Servidor de cuentas y datos de RentHouse (login, empresas y sincronización)",
+  "type": "module",
+  "main": "src/servidor.mjs",
+  "scripts": {
+    "start": "node src/servidor.mjs",
+    "test": "node --test pruebas/*.test.mjs"
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "pg": "^8.13.1"
+  }
+}

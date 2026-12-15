@@ -4,3 +4,4 @@ servidor-licencias/vps/*.conf text eol=lf
 servidor-licencias/vps/config.env.ejemplo text eol=lf
 servidor-licencias/vps/Dockerfile text eol=lf
 servidor-licencias/vps/docker-compose.yml text eol=lf
+servidor-cuentas/** text eol=lf

@@ -50,7 +50,7 @@ app.on('browser-window-created', (_e, win) => {
   win.webContents.once('did-finish-load', async () => {
     try {
       const steps = fs.readFileSync(path.join(__dirname, 'pasos.js'), 'utf8');
-      const result = await win.webContents.executeJavaScript('window.__TOKENS = ' + JSON.stringify(tokensLicencia) + ';\n' + steps);
+      const result = await win.webContents.executeJavaScript(steps);
       results.push(...result.log);
     } catch (err) {
       check('los pasos terminan sin excepción (' + (err && err.message ? err.message : err) + ')', false);
@@ -64,22 +64,126 @@ app.on('browser-window-created', (_e, win) => {
 // Servidor de correo simulado: nodemailer no sale a internet; la contraseña
 // "malamala" se rechaza como en Gmail y lo enviado se guarda para comprobarlo.
 // Licencias: clave de firma de prueba (la app la usa en vez de licencia-publica.pem
-// porque no está empaquetada) y tokens como los que daría el Worker.
+// porque no está empaquetada).
 const claveLicencia = require('crypto').generateKeyPairSync('ed25519');
 process.env.RC_LICENCIA_CLAVE_PUBLICA = claveLicencia.publicKey.export({ type: 'spki', format: 'pem' });
 const firmarLicencia = (datos) => {
   const bytes = Buffer.from(JSON.stringify(datos));
   return bytes.toString('base64url') + '.' + require('crypto').sign(null, bytes, claveLicencia.privateKey).toString('base64url');
 };
-const tokensLicencia = {
-  redactor: firmarLicencia({ k: 'CLAVE-RED', d: 'equipo-prueba', p: 'redactor', t: Date.now() }),
-  completo: firmarLicencia({ k: 'CLAVE-COMP', d: 'equipo-prueba', p: 'completo', t: Date.now() }),
-  viejo: firmarLicencia({ k: 'CLAVE-RED', d: 'equipo-prueba', p: 'redactor', t: Date.now() - 13 * 3600 * 1000 }),
-  ajeno: firmarLicencia({ k: 'CLAVE-RED', d: 'otro-equipo', p: 'completo', t: Date.now() }),
-  limitado: firmarLicencia({ k: 'CLAVE-LIM', d: 'equipo-prueba', p: 'completo', t: Date.now(), m: ['casos', 'agenda', 'redactor', 'configuracion'] }),
-  tienda: firmarLicencia({ k: 'CLAVE-TIENDA', d: 'equipo-prueba', p: 'completo', t: Date.now(), m: ['tablero', 'caja', 'ventas', 'inventario', 'configuracion', 'ap-descuentos'] }),
-  admin: firmarLicencia({ k: 'CLAVE-ADM', d: 'equipo-prueba', p: 'completo', t: Date.now(), r: 'admin', m: ['clientes', 'casos', 'agenda', 'redactor', 'configuracion'] })
+
+// Servidor de cuentas simulado (servidor-cuentas/ tiene sus propias
+// pruebas): usuarios de una empresa, sesiones, administración y una
+// sincronización que guarda lo que recibe. Los pasos lo controlan con la
+// clave de licencia "__prueba" (ruta pública): caído, ver las llamadas...
+process.env.RC_CUENTAS_URL = 'http://cuentas.prueba';
+const cuentasSim = {
+  empresa: { id: 'emp-prueba', nombre: 'Bufete de prueba', modulos: null, maxUsuarios: 2 },
+  usuarios: [
+    { id: 'u-red', email: 'redactor@prueba.do', nombre: 'Solo redactor', clave: 'clave-redactor', rol: '', modulos: ['redactor', 'configuracion'] },
+    { id: 'u-comp', email: 'completo@prueba.do', nombre: 'Gestión completa', clave: 'clave-completo', rol: '', modulos: null },
+    { id: 'u-lim', email: 'limitado@prueba.do', nombre: 'Legal', clave: 'clave-limitado', rol: '', modulos: ['casos', 'agenda', 'redactor', 'configuracion'] },
+    { id: 'u-tienda', email: 'tienda@prueba.do', nombre: 'Caja', clave: 'clave-tienda', rol: '', modulos: ['tablero', 'caja', 'ventas', 'inventario', 'configuracion', 'ap-descuentos'] },
+    { id: 'u-adm', email: 'admin@prueba.do', nombre: 'Dueña', clave: 'clave-admin', rol: 'admin', modulos: ['clientes', 'casos', 'agenda', 'redactor', 'configuracion'] },
+    { id: 'u-temp', email: 'nueva@prueba.do', nombre: 'Recepción', clave: 'temp-1234-abcd', rol: '', modulos: ['agenda', 'redactor'], debeCambiar: true },
+    // Tokens que la app debe rechazar.
+    { id: 'u-falso', email: 'manipulado@prueba.do', nombre: 'X', clave: 'clave-falsa', rol: '', modulos: ['redactor'], token: 'manipulado' },
+    { id: 'u-ajeno', email: 'ajeno@prueba.do', nombre: 'X', clave: 'clave-ajena', rol: '', modulos: null, token: 'ajeno' }
+  ],
+  sesiones: {}, registros: {}, rev: 0, caido: null, llamadas: [], n: 0
 };
+function respuestaCuenta(u, equipo, sesion) {
+  const m = u.modulos ? u.modulos.slice() : null;
+  const datos = { k: u.email, u: u.id, e: cuentasSim.empresa.id, d: u.token === 'ajeno' ? 'otro-equipo' : equipo,
+    p: m && m.every(v => v === 'redactor' || v === 'configuracion') ? 'redactor' : 'completo', t: Date.now() };
+  if (m) datos.m = m;
+  if (u.rol) datos.r = u.rol;
+  let licencia = firmarLicencia(datos);
+  if (u.token === 'manipulado') {
+    const [, firma] = licencia.split('.');
+    licencia = Buffer.from(JSON.stringify(Object.assign({}, datos, { p: 'completo', m: undefined }))).toString('base64url') + '.' + firma;
+  }
+  const r = { ok: true, usuario: publicoUsuarioSim(u), empresa: { id: cuentasSim.empresa.id, nombre: cuentasSim.empresa.nombre }, licencia, plan: datos.p };
+  if (sesion) r.sesion = sesion;
+  return r;
+}
+const publicoUsuarioSim = (u) => ({ id: u.id, email: u.email, nombre: u.nombre, rol: u.rol, modulos: u.modulos, efectivos: u.modulos,
+  suspendido: !!u.suspendido, debeCambiar: !!u.debeCambiar, ultimoIngreso: u.ultimoIngreso || null, sesiones: 0 });
+function atenderCuentas(ruta, cuerpo, auth) {
+  const s = cuentasSim;
+  if (ruta === '/cuenta/vincular-licencia' && cuerpo.licencia === '__prueba') {
+    cuerpo = JSON.parse(cuerpo.empresa || '{}');
+    if ('caido' in cuerpo) s.caido = cuerpo.caido;
+    if (cuerpo.suspender) s.usuarios.find(u => u.email === cuerpo.suspender).suspendido = true;
+    // Un registro que llega de otro equipo de la misma cuenta.
+    if (cuerpo.inyectar) { s.rev++; s.registros[cuerpo.inyectar.c + '/' + cuerpo.inyectar.id] = Object.assign({ rev: s.rev }, cuerpo.inyectar); }
+    return [200, { ok: false, reason: '__prueba', llamadas: s.llamadas, registros: Object.keys(s.registros).length, colecciones: [...new Set(Object.values(s.registros).map(r => r.c))], rev: s.rev }];
+  }
+  s.llamadas.push(Object.assign({ ruta, conSesion: !!auth }, ruta === '/sync' ? { cambios: (cuerpo.cambios || []).length } : cuerpo,
+    cuerpo.clave ? { clave: '***' } : {}, cuerpo.actual ? { actual: '***', nueva: '***' } : {}));
+  if (s.caido === 'red') throw new TypeError('fetch failed');
+  if (s.caido) return [s.caido, null];
+  if (ruta === '/cuenta/entrar') {
+    const u = s.usuarios.find(x => x.email === String(cuerpo.email || '').toLowerCase());
+    if (!u || u.clave !== cuerpo.clave) return [200, { ok: false, reason: 'bad_credentials' }];
+    if (u.suspendido) return [200, { ok: false, reason: 'disabled' }];
+    const token = 'ses-' + (++s.n);
+    s.sesiones[token] = { email: u.email, equipo: cuerpo.equipo };
+    u.ultimoIngreso = new Date().toISOString();
+    return [200, respuestaCuenta(u, cuerpo.equipo, token)];
+  }
+  if (ruta === '/cuenta/vincular-licencia') return [200, { ok: false, reason: 'invalid_key' }];
+  const ses = s.sesiones[String(auth || '').replace(/^Bearer /, '')];
+  const yo = ses && s.usuarios.find(x => x.email === ses.email);
+  if (!yo) return [401, { ok: false, reason: 'session_expired' }];
+  if (yo.suspendido) return [200, { ok: false, reason: 'disabled' }];
+  if (ruta === '/cuenta/sesion') return [200, respuestaCuenta(yo, ses.equipo)];
+  if (ruta === '/cuenta/salir') { delete s.sesiones[String(auth).replace(/^Bearer /, '')]; return [200, { ok: true }]; }
+  if (ruta === '/cuenta/cambiar-clave') {
+    if (cuerpo.actual !== yo.clave) return [200, { ok: false, reason: 'bad_credentials' }];
+    yo.clave = cuerpo.nueva; yo.debeCambiar = false;
+    return [200, { ok: true }];
+  }
+  if (ruta === '/cuenta/verificar-clave') return [200, cuerpo.clave === yo.clave ? { ok: true } : { ok: false, reason: 'bad_credentials' }];
+  if (ruta === '/sync') {
+    const cambios = [];
+    for (const c of cuerpo.cambios || []) {
+      s.rev++;
+      s.registros[c.c + '/' + c.id] = { c: c.c, id: c.id, datos: c.datos, rev: s.rev };
+      cambios.push({ c: c.c, id: c.id, datos: c.datos });
+    }
+    for (const r of Object.values(s.registros)) {
+      if (r.rev > (cuerpo.rev || 0) && !cambios.some(x => x.c === r.c && x.id === r.id)) cambios.push({ c: r.c, id: r.id, datos: r.datos });
+    }
+    return [200, { ok: true, rev: s.rev, mas: false, cambios }];
+  }
+  if (ruta === '/admin') {
+    if (yo.rol !== 'admin') return [200, { ok: false, reason: 'forbidden' }];
+    const empleados = () => s.usuarios.filter(u => !u.rol && !u.token);
+    const tope = yo.modulos;
+    if (cuerpo.accion === 'usuarios-listar') {
+      return [200, { ok: true, empresa: { id: s.empresa.id, nombre: s.empresa.nombre }, tope, maxUsuarios: s.empresa.maxUsuarios, yo: yo.id,
+        usuarios: [yo].concat(empleados().filter(u => u.email === 'nueva@prueba.do' || u.creadoPorAdmin)).map(publicoUsuarioSim) }];
+    }
+    if (cuerpo.accion === 'usuario-crear') {
+      if (s.usuarios.some(u => u.email === cuerpo.email)) return [200, { ok: false, reason: 'email_taken' }];
+      const u = { id: 'u-' + (++s.n), email: cuerpo.email, nombre: cuerpo.nombre, clave: 'tmp-aaaa-bbbb-cccc', rol: '', modulos: cuerpo.modulos, debeCambiar: true, creadoPorAdmin: true };
+      s.usuarios.push(u);
+      return [200, { ok: true, usuario: publicoUsuarioSim(u), claveTemporal: u.clave }];
+    }
+    const u = s.usuarios.find(x => x.id === cuerpo.id);
+    if (!u || u.rol) return [200, { ok: false, reason: 'forbidden' }];
+    if (cuerpo.accion === 'usuario-guardar') {
+      if ('modulos' in cuerpo) u.modulos = cuerpo.modulos;
+      if ('nombre' in cuerpo) u.nombre = cuerpo.nombre;
+      if ('suspendido' in cuerpo) u.suspendido = cuerpo.suspendido;
+      return [200, { ok: true, usuario: publicoUsuarioSim(u) }];
+    }
+    if (cuerpo.accion === 'usuario-clave') { u.clave = 'tmp-cccc-dddd-eeee'; u.debeCambiar = true; return [200, { ok: true, claveTemporal: u.clave }]; }
+    return [200, { ok: false, reason: 'bad_request' }];
+  }
+  return [404, { ok: false, reason: 'not_found' }];
+}
 
 const correosEnviados = [];
 const rutaNodemailer = require.resolve('nodemailer', { paths: [PROJECT] });
@@ -112,6 +216,10 @@ shell.openExternal = async (url) => { opened.push(url); };
 // y la cédula, y guarda cada llamada para comprobarla al final.
 const llamadasDidit = [];
 globalThis.fetch = async (url, opts) => {
+  if (String(url).startsWith(process.env.RC_CUENTAS_URL)) {
+    const [status, cuerpo] = atenderCuentas(String(url).slice(process.env.RC_CUENTAS_URL.length), JSON.parse(opts.body || '{}'), opts.headers.Authorization);
+    return { status, ok: status === 200, json: async () => { if (!cuerpo) throw new SyntaxError('no es JSON'); return JSON.parse(JSON.stringify(cuerpo)); } };
+  }
   const llamada = { url: String(url), clave: opts.headers['x-api-key'], cedula: opts.body.get('personal_number'), servicio: opts.body.get('services'), pais: opts.body.get('issuing_state') };
   llamadasDidit.push(llamada);
   const responder = (status, cuerpo) => ({ status, ok: status >= 200 && status < 300, json: async () => cuerpo });

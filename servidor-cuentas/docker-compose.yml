@@ -1,0 +1,64 @@
+# Servidor de cuentas y datos de RentHouse, con su propia base PostgreSQL
+# (aparte de cualquier otra base del VPS). No publica puertos: Caddy lo
+# alcanza por la red del proxy como http://cuentas:8790 y le pone HTTPS.
+#
+# Estructura en el VPS (ver INSTALAR.md):
+#   /opt/renthouse-cuentas/
+#     config.env            POSTGRES_PASSWORD=... (no se sube a git)
+#     postgres/             los datos de la base
+#     servidor-cuentas/     esta carpeta del proyecto
+#
+# Uso (desde /opt/renthouse-cuentas/servidor-cuentas):
+#   docker compose up -d --build
+name: renthouse-cuentas
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: renthouse-cuentas-db
+    restart: unless-stopped
+    env_file: ../config.env
+    environment:
+      POSTGRES_USER: renthouse
+      POSTGRES_DB: renthouse
+    volumes:
+      - ../postgres:/var/lib/postgresql/data
+    command: ["postgres", "-c", "shared_buffers=48MB", "-c", "max_connections=30", "-c", "work_mem=4MB"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U renthouse -d renthouse"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [interna]
+    mem_limit: 256m
+
+  cuentas:
+    build: .
+    container_name: renthouse-cuentas
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: ../config.env
+    environment:
+      PUERTO: "8790"
+      HOST: 0.0.0.0
+      DB_HOST: db
+      CLAVE_PRIVADA: /app/clave-privada.json
+      LICENCIAS: /app/licencias/licencias.json
+    volumes:
+      # La misma clave de firma y las licencias del servidor de licencias
+      # (solo lectura: para convertir las claves antiguas en cuentas).
+      - ${CARPETA_LICENCIAS:-/opt/renthouse-licencias}/clave-privada.json:/app/clave-privada.json:ro
+      - ${CARPETA_LICENCIAS:-/opt/renthouse-licencias}/datos:/app/licencias:ro
+    networks:
+      interna: {}
+      proxy:
+        aliases: [cuentas]
+    mem_limit: 192m
+
+networks:
+  interna: {}
+  proxy:
+    external: true
+    name: ${RED_PROXY:-yeya_default}
