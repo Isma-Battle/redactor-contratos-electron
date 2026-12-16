@@ -1193,6 +1193,11 @@ function createWindow() {
 
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+    if (process.platform !== 'darwin') salirDelTodo();
+  });
+
   // Detecta si el renderer de la ventana principal se cae o deja de
   // responder.
   mainWindow.webContents.on('render-process-gone', (event, details) => {
@@ -1276,6 +1281,21 @@ function createWindow() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+// Una sola copia del programa: si se abre otra vez, se muestra la ventana
+// que ya está abierta en lugar de arrancar un segundo proceso.
+if (!app.requestSingleInstanceLock()) {
+  app.exit(0);
+}
+app.on('second-instance', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  } else if (app.isReady() && !saliendo) {
+    createWindow();
+  }
+});
+
 app.whenReady().then(() => {
   // Índice del listado DGII de versiones anteriores (la función se quitó).
   fs.rm(path.join(app.getPath('userData'), 'dgii'), { recursive: true, force: true }, () => {});
@@ -1287,6 +1307,22 @@ app.whenReady().then(() => {
   });
 });
 
+// Al cerrar la ventana principal el programa termina del todo. Antes podía
+// quedarse abierto en segundo plano: una ventana oculta de impresión o PDF
+// que no terminaba (impresora que no responde, por ejemplo) mantenía vivo
+// el proceso aunque ya no se viera ninguna ventana.
+let saliendo = false;
+function salirDelTodo() {
+  if (saliendo) return;
+  saliendo = true;
+  for (const w of BrowserWindow.getAllWindows()) {
+    try { if (!w.isDestroyed()) w.destroy(); } catch (e) { /* ya cerrada */ }
+  }
+  app.quit();
+  // Si algo todavía retiene el proceso, se fuerza la salida.
+  setTimeout(() => app.exit(0), 5000).unref();
+}
+
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+  if (process.platform !== 'darwin') salirDelTodo();
 });

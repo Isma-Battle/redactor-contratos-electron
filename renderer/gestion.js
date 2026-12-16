@@ -6827,16 +6827,25 @@
         return true;
       }
     }),
-    'cta-salir': async () => {
-      const s = window.rcSync ? window.rcSync.estado() : null;
-      const aviso = s && (s.error || s.pendientes) ? ' Hay cambios que todavía no llegaron al servidor: se enviarán cuando vuelvas a entrar en este equipo.' : '';
-      if (!(await ui.showConfirmDialog('¿Cerrar la sesión en este equipo?' + aviso, 'Cerrar sesión'))) return;
-      if (window.rcSync) { if (!aviso) await window.rcSync.ahora(); window.rcSync.detener(); }
-      await window.rcCuenta.salir();
-      location.reload();
-    }
+    'cta-salir': () => cerrarSesion()
   });
-  document.addEventListener('rc-cuenta', () => { if (activeView === 'configuracion') renderUsuariosCfg(); });
+  async function cerrarSesion(){
+    if (!window.rcCuenta) return;
+    const s = window.rcSync ? window.rcSync.estado() : null;
+    const aviso = s && (s.error || s.pendientes) ? ' Hay cambios que todavía no llegaron al servidor: se enviarán cuando vuelvas a entrar en este equipo.' : '';
+    if (!(await ui.showConfirmDialog('¿Cerrar la sesión en este equipo?' + aviso, 'Cerrar sesión'))) return;
+    if (window.rcSync) { if (!aviso) await window.rcSync.ahora(); window.rcSync.detener(); }
+    await window.rcCuenta.salir();
+    location.reload();
+  }
+  // Botón de la barra de arriba (junto a Ayuda): solo con una cuenta abierta.
+  const btnCerrarSesion = $('btnCerrarSesion');
+  function mostrarBtnCerrarSesion(){
+    if (btnCerrarSesion) btnCerrarSesion.hidden = !(window.rcCuentaActual && window.rcCuenta);
+  }
+  if (btnCerrarSesion) btnCerrarSesion.addEventListener('click', () => cerrarSesion());
+  mostrarBtnCerrarSesion();
+  document.addEventListener('rc-cuenta', () => { mostrarBtnCerrarSesion(); if (activeView === 'configuracion') renderUsuariosCfg(); });
 
   // ---------- Respaldo automático (estado en el menú) ----------
   const backupBtn = $('backupStatus');
