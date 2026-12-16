@@ -156,7 +156,7 @@
   });
 
   function archivoHtml(nombre, html, tipo){
-    return '<!DOCTYPE html>\n<html lang="es">\n<head>\n<meta charset="UTF-8">\n<meta name="generator" content="RentHouse - ' + tipo + '">\n<title>' +
+    return '<!DOCTYPE html>\n<html lang="es">\n<head>\n<meta charset="UTF-8">\n<meta name="generator" content="CIBORA - ' + tipo + '">\n<title>' +
       esc(nombre) + '</title>\n</head>\n<body>\n' + html + '\n</body>\n</html>\n';
   }
   function cuerpoDe(textoArchivo){

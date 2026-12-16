@@ -4195,7 +4195,7 @@
         }) }
     ];
     hojasExcelExtra.forEach(fn => { try { sheets.push(...fn(enAnio)); } catch (err) { /* no crítico */ } });
-    const result = await window.rcExport.xlsx('RentHouse ' + (anio || 'completo') + ' ' + todayStr() + '.xlsx', sheets);
+    const result = await window.rcExport.xlsx('CIBORA ' + (anio || 'completo') + ' ' + todayStr() + '.xlsx', sheets);
     const status = $('repExportStatus');
     if (result.canceled) return;
     if (!result.ok) { await ui.showNotice('No se pudo exportar: ' + result.error, 'Error al exportar'); return; }
@@ -6274,7 +6274,7 @@
     const KEY = 'renthouse.agendaAvisada';
     try { if (localStorage.getItem(KEY) === todayStr()) return; localStorage.setItem(KEY, todayStr()); } catch (err) { return; }
     const hoy = pend.filter(ev => ev.fecha === todayStr());
-    const n = new Notification('RentHouse · Agenda', {
+    const n = new Notification('CIBORA · Agenda', {
       body: (hoy.length ? 'Hoy: ' + hoy.map(ev => (ev.hora ? ev.hora + ' ' : '') + ev.titulo).join(' · ') : '') +
         (pend.length > hoy.length ? (hoy.length ? '\n' : '') + plural(pend.length - hoy.length, 'pendiente atrasado', 'pendientes atrasados') : ''),
       silent: false
@@ -7382,7 +7382,7 @@
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'renthouse-respaldo-' + todayStr() + '.json';
+    a.download = 'cibora-respaldo-' + todayStr() + '.json';
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -7402,7 +7402,7 @@
       return;
     }
     if (!data || !REQUIRED_COLLECTIONS.every(k => Array.isArray(data[k]))) {
-      await ui.showNotice('El archivo no tiene el formato de un respaldo de RentHouse.', 'No se pudo importar');
+      await ui.showNotice('El archivo no tiene el formato de un respaldo de CIBORA.', 'No se pudo importar');
       return;
     }
     const resumen = COLLECTIONS.filter(k => Array.isArray(data[k])).map(k => data[k].length + ' ' + k).join(', ');

@@ -1,4 +1,8 @@
-# Redactor de Contratos — App de escritorio (Electron)
+# CIBORA — App de escritorio (Electron)
+
+> Antes se llamaba "Redactor de Contratos" / RentHouse. Los datos de cada equipo siguen en
+> `%APPDATA%\Redactor de Contratos` (main.js fija esa carpeta), y los archivos internos
+> conservan el prefijo `renthouse-` para no perder nada al actualizar.
 
 Este proyecto envuelve tu `editor-contratos.html` en una app de escritorio con Electron,
 sin modificar la lógica interna (verificación de licencia contra tu Worker, payload

@@ -13,6 +13,7 @@
   await wait(400);
 
   check('arranca en Resumen', document.body.dataset.activeView === 'resumen' && !$('[data-view="resumen"].view').hidden);
+  check('sin cuenta abierta no hay botón de cerrar sesión', $('#btnCerrarSesion').hidden);
   check('acciones del redactor ocultas fuera del redactor', $('#btnSaveNow').offsetParent === null);
   check('menú lateral visible con 24 vistas', document.querySelectorAll('.nav-item[data-view]').length === 24);
   // Redactor sin documento: pantalla de inicio en lugar de una página vacía
@@ -246,12 +247,15 @@
   check('cobros abre en el mes actual', $('#cobrosMes').value === mesActual);
   check('cuota del mes atrasada', $('#cobrosCuotas').textContent.includes('Juan Pérez') && $('#cobrosCuotas').textContent.includes('Atrasado'));
   // El contrato de prueba empieza en enero de 2026: la deuda crece con cada mes que pasa.
-  const mesesDeuda = (hoy.getFullYear() - 2026) * 12 + hoy.getMonth() + 1;
+  // Mes vencido: la cuota de un mes vence el día 1 del siguiente, así que la del
+  // mes en curso todavía no es deuda (en diciembre se deben enero a noviembre).
+  const mesAnterior = (() => { const d = new Date(hoy.getFullYear(), hoy.getMonth() - 1, 1); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); })();
+  const mesesDeuda = (hoy.getFullYear() - 2026) * 12 + hoy.getMonth() + (hoy.getDate() > 1 ? 0 : -1);
   const montoTexto = (n) => n.toLocaleString(undefined, { minimumFractionDigits:2, maximumFractionDigits:2 });
   check('deuda acumulada de ' + mesesDeuda + ' meses', $('#cobrosCuotas').textContent.includes(montoTexto(mesesDeuda * 25000)) && $('#cobrosCuotas').textContent.includes(mesesDeuda + ' meses'));
   check('menú marca 1 contrato atrasado', $('[data-count="atrasados"]').textContent === '1');
   $('#cobrosCuotas [data-act="pagar"]').click(); await wait();
-  check('pago propone el saldo', $('#mf-monto').value === '25000' && $('#mf-periodo').value === mesActual);
+  check('pago propone el saldo', $('#mf-monto').value === '25000' && $('#mf-periodo').value === mesAnterior);
   check('pago muestra la cuota', ($('#pagoHint').textContent || '').includes('saldo'));
   set('mf-referencia', 'TRX-001');
   await submit();
@@ -496,8 +500,10 @@
   filaCuota().querySelector('[data-act="condonar-recargo"]').click(); await wait();
   await okNotice(); await wait(300);
   check('recargo condonado', filaCuota().textContent.includes('recargo condonado') && !filaCuota().textContent.includes('22,000.00'));
-  // 3 meses con recargo + el anterior condonado + el actual si ya venció (con recargo pasada la gracia).
-  const deudaEsperada = 3 * 22000 + 20000 + (hoy.getDate() > 1 ? (mesVencido ? 22000 : 20000) : 0);
+  // Mes vencido: 2 cuotas con recargo + la condonada + la del mes pasado, que
+  // vence el día 1 de este mes (con recargo pasada la gracia). La de este mes
+  // todavía no vence.
+  const deudaEsperada = 2 * 22000 + 20000 + (hoy.getDate() > 1 ? (mesVencido ? 22000 : 20000) : 0);
   const fmt = (n) => n.toLocaleString('en-US', { minimumFractionDigits: 2 });
 
   // Reportes: morosidad por antigüedad
@@ -580,30 +586,38 @@
   // Contrato original de Juan (25,000 al mes): enero a julio sin pagar.
   $('.nav-item[data-view="cobros"]').click(); await wait();
   const filaJuan = () => [...document.querySelectorAll('#cobrosCuotas tbody tr')].find(tr => tr.textContent.includes('Juan Pérez') && tr.textContent.includes('25,000'));
-  set('cobrosMes', '2026-01'); await wait();
+  // Mes vencido: la cuota de enero se cobra en febrero.
+  set('cobrosMes', '2026-02'); await wait();
   filaJuan().querySelector('[data-act="pagar"]').click(); await wait();
   check('casilla de repartir marcada por defecto', $('#mf-repartir') && $('#mf-repartir').checked);
   set('mf-monto', '75000'); await wait();
   check('muestra el reparto antes de guardar', ['enero 2026 RD$ 25,000.00', 'febrero 2026 RD$ 25,000.00', 'marzo 2026 RD$ 25,000.00'].every(s => $('#pagoReparto').textContent.includes(s)));
   set('mf-referencia', 'TRX-3MESES');
-  await submit();
-  const filaPagoGrupo = () => [...document.querySelectorAll('#cobrosPagos tbody tr')].find(tr => tr.textContent.includes('TRX-3MESES') || tr.textContent.includes('GRP-EDITADO'));
-  check('un solo pago de 3 meses en la tabla', !!filaPagoGrupo() && filaPagoGrupo().textContent.includes('enero 2026 – marzo 2026') && filaPagoGrupo().textContent.includes('3 meses') && filaPagoGrupo().textContent.includes('75,000.00'));
-  set('cobrosMes', '2026-02'); await wait();
+  await submit(); await wait(100);
+  // Desde la V19 cada mes es un pago independiente con su propio recibo.
+  check('un pago por mes, con recibos consecutivos', /Se registraron 3 pagos.*enero 2026, febrero 2026 y marzo 2026/.test(noticeText() || ''));
+  await okNotice();
+  const filaPagoMes = () => [...document.querySelectorAll('#cobrosPagos tbody tr')].find(tr => tr.textContent.includes('TRX-3MESES') || tr.textContent.includes('MES-EDITADO'));
+  check('el pago de enero en su mes, por la cuota', !!filaPagoMes() && filaPagoMes().textContent.includes('enero 2026') && filaPagoMes().textContent.includes('25,000.00') && filaJuan().textContent.includes('Pagado'));
+  set('cobrosMes', '2026-03'); await wait();
   check('febrero queda pagado', filaJuan().textContent.includes('Pagado'));
-  check('el pago aparece también en febrero', !!filaPagoGrupo());
-  filaPagoGrupo().querySelector('[data-act="recibo"]').click(); await wait(400);
-  filaPagoGrupo().querySelector('[data-act="editar-pago"]').click(); await wait();
-  check('editar un pago de varios meses solo cambia sus datos comunes', $('#mgmtFormSub').textContent.includes('elimina el pago') && !$('#mf-monto'));
-  set('mf-referencia', 'GRP-EDITADO');
+  check('febrero tiene su propio pago', !!filaPagoMes() && filaPagoMes().textContent.includes('febrero 2026'));
+  filaPagoMes().querySelector('[data-act="recibo"]').click(); await wait(400);
+  filaPagoMes().querySelector('[data-act="editar-pago"]').click(); await wait();
+  check('el pago de un mes se edita completo', !!$('#mf-monto') && $('#mf-monto').value === '25000');
+  set('mf-referencia', 'MES-EDITADO');
   await submit();
-  check('la edición se aplica a todo el pago', filaPagoGrupo().textContent.includes('GRP-EDITADO'));
-  filaPagoGrupo().querySelector('[data-act="borrar-pago"]').click(); await wait();
-  check('eliminar avisa que borra el pago completo', (noticeText() || '').includes('se eliminará completo'));
-  await okNotice(); await wait(300);
-  check('al eliminarlo los tres meses vuelven a quedar pendientes', !filaPagoGrupo() && filaJuan().textContent.includes('Atrasado'));
+  check('la edición se guarda', filaPagoMes().textContent.includes('MES-EDITADO'));
+  // Se eliminan los tres pagos: los meses vuelven a quedar pendientes.
+  for (const mes of ['2026-03', '2026-02', '2026-04']) {
+    set('cobrosMes', mes); await wait();
+    filaPagoMes().querySelector('[data-act="borrar-pago"]').click(); await wait();
+    check('eliminar pide confirmar (' + mes + ')', (noticeText() || '').includes('volverán a quedar pendientes'));
+    await okNotice(); await wait(300);
+    check('al eliminarlo la cuota vuelve a quedar pendiente (' + mes + ')', !filaPagoMes() && filaJuan().textContent.includes('Atrasado'));
+  }
   // Más dinero que deuda: avisa antes de registrarlo como adelantado
-  set('cobrosMes', '2026-09'); await wait();
+  set('cobrosMes', '2026-10'); await wait();
   filaJuan().querySelector('[data-act="pagar"]').click(); await wait();
   // Lo que se debe de septiembre en adelante depende de la fecha: se mide con un
   // monto enorme y se pagan 5,000 más de eso.
@@ -1183,6 +1197,8 @@
   const masUnMes = (p) => { const [y, m] = p.split('-').map(Number); const d = new Date(y, m, 1); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
   const mesHoy = diaStr(0).slice(0, 7);
   const dinero = (t) => Number(String(t).replace(/[^\d.]/g, ''));
+  // La ayuda del pago dice qué días cubre y luego "Cuota RD$ X".
+  const cuotaDeAyuda = () => dinero((($('#pagoHint').textContent || '').match(/Cuota [^\d]*([\d,]+\.\d\d)/) || [])[1] || 'x');
   $('.nav-item[data-view="contratos"]').click(); await wait();
   const filaAum = [...document.querySelectorAll('#tableContratos tbody tr')].find(tr => tr.querySelector('.row-menu [data-act="aumento"]'));
   const ctrAum = filaAum.querySelector('[data-act="aumento"]').dataset.id;
@@ -1203,9 +1219,9 @@
   $('.nav-item[data-view="cobros"]').click(); await wait();
   $('[data-view="cobros"] [data-new="pago"]').click(); await wait();
   set('mf-contratoId', ctrAum); set('mf-periodo', mesIni); await wait();
-  const cuotaAntes = dinero($('#pagoHint').textContent.split('·')[0]);
+  const cuotaAntes = cuotaDeAyuda();
   set('mf-periodo', mesAum); await wait();
-  const cuotaDespues = dinero($('#pagoHint').textContent.split('·')[0]);
+  const cuotaDespues = cuotaDeAyuda();
   check('las cuotas anteriores conservan su monto y las nuevas llevan el aumento', Math.abs(cuotaAntes - alquilerAntes) < 0.01 && Math.abs(cuotaDespues - alquilerAntes * 1.1) < 0.01);
   $('#mgmtFormCancel').click(); await wait();
 
@@ -1221,11 +1237,12 @@
   set('mf-contratoId', ctrAum); set('mf-periodo', mesAum); await wait();
   const itbisNuevo = Math.round(alqNuevo * 18) / 100;
   const retNuevo = Math.round(alqNuevo * 10) / 100;
-  check('la cuota incluye el ITBIS', $('#pagoHint').textContent.includes('incluye ITBIS') && Math.abs(dinero($('#pagoHint').textContent.split('(')[0]) - (alqNuevo + itbisNuevo)) < 0.02);
+  check('la cuota incluye el ITBIS', $('#pagoHint').textContent.includes('incluye ITBIS') && Math.abs(cuotaDeAyuda() - (alqNuevo + itbisNuevo)) < 0.02);
   check('propone la retención de ISR sobre el alquiler y el resto como recibido', Math.abs(Number($('#mf-retencion').value) - retNuevo) < 0.01 && Math.abs(Number($('#mf-monto').value) - (alqNuevo + itbisNuevo - retNuevo)) < 0.02);
   set('mf-referencia', 'TRX-ISR');
   await submit(); await wait(300);
-  set('cobrosMes', mesAum); await wait();
+  // Mes vencido: la cuota de mesAum se cobra el mes siguiente.
+  set('cobrosMes', masUnMes(mesAum)); await wait();
   const filaIsr = [...document.querySelectorAll('#cobrosPagos tbody tr')].find(tr => tr.textContent.includes('TRX-ISR'));
   check('el pago con retención salda la cuota y muestra lo retenido', !!filaIsr && filaIsr.textContent.includes('ISR retenido') &&
     [...document.querySelectorAll('#cobrosCuotas tbody tr')].some(tr => tr.textContent.includes(inqAum) && tr.textContent.includes('Pagado')));
@@ -1771,10 +1788,12 @@
   check('panel de la tienda con avisos', $('#apPanel').textContent.includes('Ventas de los últimos 14 días') && $('#apPanel').textContent.includes('Existencia baja') === false);
   $('[data-view="tablero"] [data-act="ap-config-tienda"]').click(); await wait(300);
   set('mf-tiendaNombre', 'Repuestos El Pistón'); set('mf-tiendaRnc', '131000001');
+  // La tienda vende en pesos (sin elegirla, tomaría la moneda de los contratos, que un paso anterior pasó a US$).
+  set('mf-tiendaMoneda', 'RD$');
   set('mf-ncf_B02_siguiente', '1'); set('mf-ncf_B02_hasta', '500');
   set('mf-ncf_B04_siguiente', '1'); set('mf-ncf_B04_hasta', '50');
   await submit();
-  check('tienda configurada con NCF', window.rcGestion.db.ajustes.apNcf.B02.siguiente === 1 && window.rcGestion.db.ajustes.tiendaNombre === 'Repuestos El Pistón');
+  check('tienda configurada con NCF', window.rcGestion.db.ajustes.apNcf.B02.siguiente === 1 && window.rcGestion.db.ajustes.tiendaNombre === 'Repuestos El Pistón' && window.rcGestion.db.ajustes.tiendaMoneda === 'RD$');
 
   $('.nav-item[data-view="proveedores"]').click(); await wait();
   check('Autopartes: Proveedores vacío, ofrece crear', $('#tableProveedores').textContent.includes('Todavía no hay proveedores'));
@@ -2159,6 +2178,11 @@
   // Cerrar sesión
   await entrarCon('completo@prueba.do', 'clave-completo');
   check('al volver a la cuenta completa, todo de nuevo y sin panel de usuarios', navVisibles().length === 17 && $('#cfgUsuarios').hidden);
+  check('botón Cerrar sesión en la barra de arriba, junto a Ayuda', !$('#btnCerrarSesion').hidden && $('#btnAyuda').nextElementSibling === $('#btnCerrarSesion') && $('#btnCerrarSesion').offsetParent !== null);
+  $('#btnCerrarSesion').click(); await wait(300);
+  check('el botón pide confirmar antes de cerrar la sesión', (noticeText() || '').includes('¿Cerrar la sesión en este equipo?'));
+  $('#noticeCancelBtn').click(); await wait();
+  check('al cancelar, la sesión sigue abierta', (await window.rcCuenta.estado()).conectada === true);
   srv = await prueba();
   const sesionesAntes = srv.llamadas.filter(l => l.ruta === '/cuenta/salir').length;
   window.rcSync.detener();

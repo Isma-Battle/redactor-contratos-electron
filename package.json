@@ -1,7 +1,7 @@
 {
   "name": "redactor-contratos",
-  "version": "1.0.24",
-  "description": "Gestión de alquileres y redactor de contratos (Electron)",
+  "version": "1.0.25",
+  "description": "CIBORA: gestión de alquileres, contratos y autopartes (Electron)",
   "main": "main.js",
   "author": "",
   "license": "UNLICENSED",
@@ -26,7 +26,7 @@
   },
   "build": {
     "appId": "com.redactordecontratos.app",
-    "productName": "Redactor de Contratos",
+    "productName": "CIBORA",
     "directories": {
       "output": "../RENTHOUSE-dist"
     },
@@ -44,7 +44,8 @@
     "publish": {
       "provider": "github",
       "owner": "Isma-Battle",
-      "repo": "redactor-contratos-electron"
+      "repo": "redactor-contratos-electron",
+      "releaseType": "release"
     },
     "win": {
       "target": [

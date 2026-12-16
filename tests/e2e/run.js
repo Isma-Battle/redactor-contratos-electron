@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------
-// Prueba de extremo a extremo de RentHouse.
+// Prueba de extremo a extremo de CIBORA.
 //
 //   npm run test:e2e
 //
@@ -355,7 +355,8 @@ function listar(dir) {
 function verificarArchivos() {
   const datos = JSON.parse(fs.readFileSync(path.join(userData, 'renthouse-datos.json'), 'utf8'));
   check('archivo de datos con su copia .bak', fs.existsSync(path.join(userData, 'renthouse-datos.json.bak')));
-  check('datos guardados (propietarios, pagos, liquidaciones)', datos.propietarios.length === 2 && datos.pagos.length > 3 && Array.isArray(datos.liquidaciones));
+  // 2 propietarios creados en la prueba y 2 que llegan en la de sincronización con la nube.
+  check('datos guardados (propietarios, pagos, liquidaciones)', datos.propietarios.length === 4 && datos.pagos.length > 3 && Array.isArray(datos.liquidaciones));
   check('documento del contrato guardado', datos.contratos.some(c => c.documentoHtml));
   check('respaldo automático del día en la carpeta de trabajo', listar(path.join(workDir, 'Respaldos')).some(n => /^renthouse-respaldo-\d{4}-\d{2}-\d{2}\.json$/.test(n)));
   check('.doc guardado en la carpeta de trabajo', listar(workDir).some(n => n.endsWith('.doc')));
@@ -370,7 +371,7 @@ function verificarArchivos() {
   check('actas y reparaciones guardadas en los datos', datosFinal.actas.length === 2 && datosFinal.reparaciones.length === 1 && datosFinal.reparaciones[0].gastoId);
   const configJson = JSON.parse(fs.readFileSync(path.join(userData, 'renthouse-config.json'), 'utf8'));
   check('la contraseña del correo se guarda cifrada', !!configJson.correo && configJson.correo.user === 'despacho@gmail.com' && !JSON.stringify(configJson).includes('abcdefghijklmnop'));
-  const prueba = correosEnviados.find(m => m.subject === 'Prueba de RentHouse');
+  const prueba = correosEnviados.find(m => m.subject === 'Prueba de CIBORA');
   check('correo de prueba a la propia cuenta, por Gmail (465, SSL)', !!prueba && prueba.to === 'despacho@gmail.com' && prueba.servidor === 'smtp.gmail.com:465' && prueba.seguro === true);
   const recordatorio = correosEnviados.find(m => m.to === 'inquilino@ejemplo.com');
   check('recordatorio por correo automático, personalizado', !!recordatorio && recordatorio.subject === 'Recordatorio de pago de alquiler' && /debe|pendiente|adeud/i.test(recordatorio.text) &&
@@ -415,8 +416,9 @@ function verificarArchivos() {
   check('borra el índice del listado DGII de versiones anteriores', !fs.existsSync(path.join(userData, 'dgii')));
   const recibo = printed.find(p => p.bodyHtml.includes('RECIBO DE PAGO'));
   check('recibo con sus datos', !!recibo && ['Juan Pérez', '001-1234567-3', 'RD$ 25,000.00', 'TRX-001', 'María Gómez'].every(s => recibo.bodyHtml.includes(s)) && recibo.pageSize === 'Letter');
-  const reciboVarios = printed.find(p => p.bodyHtml.includes('RECIBO DE PAGO') && p.bodyHtml.includes('los meses de'));
-  check('recibo de un pago de varios meses', !!reciboVarios && ['enero 2026, febrero 2026 y marzo 2026', 'RD$ 75,000.00', 'TRX-3MESES'].every(s => reciboVarios.bodyHtml.includes(s)));
+  // Un pago de varios meses se registra como un pago (y un recibo) por mes.
+  const reciboMes = printed.find(p => p.bodyHtml.includes('RECIBO DE PAGO') && p.bodyHtml.includes('TRX-3MESES'));
+  check('recibo de un mes de un pago de varios meses', !!reciboMes && ['febrero 2026', 'RD$ 25,000.00'].every(s => reciboMes.bodyHtml.includes(s)));
   const ecProp = printed.find(p => p.bodyHtml.includes('LIQUIDACIÓN</div>'));
   check('liquidación del edificio', !!ecProp && ['Residencial Las Palmas', 'María Gómez', 'Comisión por apartamento', '10% de lo cobrado', 'Comisión del abogado', '123-456789-0', '28,000.00', 'Saldo a favor del propietario'].every(s => ecProp.bodyHtml.includes(s)) && !ecProp.bodyHtml.includes('llave'));
   const ecInq = printed.find(p => p.bodyHtml.includes('ESTADO DE CUENTA DEL INQUILINO'));

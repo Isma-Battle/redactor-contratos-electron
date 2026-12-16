@@ -7,6 +7,15 @@ const crypto = require('crypto');
 const { buildXlsx } = require('./xlsx-writer');
 const { leerDocx, construirDocx } = require('./docx-zip');
 
+// El programa se llama CIBORA, pero sus datos siguen en la carpeta de
+// siempre (%APPDATA%\Redactor de Contratos): Electron la nombra con el
+// nombre del programa y, sin esto, al cambiarlo se empezaría con datos
+// vacíos. Si ya se eligió otra carpeta (las pruebas), se respeta.
+const CARPETA_DATOS = 'Redactor de Contratos';
+if (app.getPath('userData') === path.join(app.getPath('appData'), app.getName())) {
+  app.setPath('userData', path.join(app.getPath('appData'), CARPETA_DATOS));
+}
+
 let mainWindow = null;
 
 // Ruta del último documento de impresión generado, para poder borrarlo
@@ -1019,7 +1028,7 @@ ipcMain.handle('rc-correo-test', async () => {
   if (!c) return { ok: false, error: 'sin-configurar' };
   const t = transporteCorreo(c);
   try {
-    await t.sendMail({ from: remitente(c), to: c.user, subject: 'Prueba de RentHouse', text: 'Si lees esto, los recordatorios de pago por correo funcionan.' });
+    await t.sendMail({ from: remitente(c), to: c.user, subject: 'Prueba de CIBORA', text: 'Si lees esto, los recordatorios de pago por correo funcionan.' });
     return { ok: true, mensaje: 'Funciona: te enviamos un correo de prueba a ' + c.user + '.' };
   } catch (err) {
     return { ok: false, error: errorCorreo(err) };
@@ -1178,7 +1187,7 @@ function createWindow() {
     minWidth: 960,
     minHeight: 640,
     backgroundColor: '#1E2A38',
-    title: 'Redactor de Contratos',
+    title: 'CIBORA',
     icon: path.join(__dirname, 'build', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
