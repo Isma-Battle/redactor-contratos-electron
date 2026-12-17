@@ -755,6 +755,26 @@
     if (soloRedactor()) return permisos.modulos.includes('redactor') ? 'redactor' : 'configuracion';
     return Object.keys(VIEW_TITLES).find(v => v !== 'configuracion' && vistaPermitida(v)) || 'configuracion';
   }
+  // Configuración muestra lo general y, de lo demás, solo lo de las
+  // secciones permitidas. Cada tarjeta o ajuste lleva en data-cfg las
+  // secciones (o grupos) que lo usan; se ve si alguna está permitida. Las
+  // tarjetas con data-cfg-auto se ocultan si no les queda ninguna fila.
+  const GRUPOS_CFG = {
+    alq: ['resumen', 'propietarios', 'edificios', 'unidades', 'inquilinos', 'contratos', 'mantenimiento'],
+    fin: ['cobros', 'gastos', 'liquidaciones', 'balance', 'reportes'],
+    leg: ['clientes', 'casos', 'agenda'],
+    red: ['redactor']
+  };
+  function aplicarPermisosConfig(){
+    const raiz = document.querySelector('.view[data-view="configuracion"]');
+    if (!raiz) return;
+    raiz.querySelectorAll('[data-cfg]').forEach(el => {
+      el.hidden = !el.dataset.cfg.split(/\s+/).some(t => (GRUPOS_CFG[t] || [t]).some(vistaPermitida));
+    });
+    raiz.querySelectorAll('[data-cfg-auto]').forEach(sec => {
+      sec.hidden = ![...sec.querySelectorAll('.cfg-row, .cfg-field')].some(x => !x.hidden);
+    });
+  }
   function aplicarPlan(d){
     permisos = normalizarPermisos(d);
     document.body.dataset.plan = soloRedactor() ? 'redactor' : 'completo';
@@ -772,10 +792,14 @@
       document.querySelectorAll('.overlay.show').forEach(o => o.classList.remove('show'));
       if (!vistaPermitida(activeView)) showView(primeraVista());
     }
+    aplicarPermisosConfig();
     usuariosCfg = { empresaId:null, datos:null, empresas:null, cargando:false, error:'' };
     renderUsuariosCfg();
   }
   document.addEventListener('rc-plan', (e) => aplicarPlan(e.detail));
+  aplicarPermisosConfig();
+  const cfgTiendaBtn = $('cfgTiendaBtn');
+  if (cfgTiendaBtn) cfgTiendaBtn.addEventListener('click', () => { if (window.rcAP) window.rcAP.abrirConfigTienda(); });
 
   function showView(name){
     if (!VIEW_TITLES[name]) name = 'resumen';

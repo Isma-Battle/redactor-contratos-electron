@@ -1782,6 +1782,7 @@
   const printHtmlReal = window.rcGestion.printHtml;
   window.rcGestion.printHtml = (body, titulo, pdf) => { impresos.push({ body, titulo }); return printHtmlReal(body, titulo, pdf); };
   const caja = (sel) => document.querySelector('#apCaja ' + sel);
+  const tarjetasCfg = () => [...document.querySelectorAll('.view[data-view="configuracion"] .cfg-card')].filter(x => x.offsetParent !== null).map(x => x.querySelector('h3').textContent);
 
   // Configurar la tienda: datos, NCF B02/B04
   $('.nav-item[data-view="tablero"]').click(); await wait();
@@ -1794,6 +1795,25 @@
   set('mf-ncf_B04_siguiente', '1'); set('mf-ncf_B04_hasta', '50');
   await submit();
   check('tienda configurada con NCF', window.rcGestion.db.ajustes.apNcf.B02.siguiente === 1 && window.rcGestion.db.ajustes.tiendaNombre === 'Repuestos El Pistón' && window.rcGestion.db.ajustes.tiendaMoneda === 'RD$');
+
+  // Configuración por permisos: lo general y lo de las secciones permitidas.
+  $('.nav-item[data-view="configuracion"]').click(); await wait(300);
+  check('Configuración completa: con la tienda y lo de gestión', ['Apariencia', 'Despacho', 'Valores predeterminados', 'Abogado', 'Liquidaciones por edificio', 'Tienda', 'Datos y respaldos', 'Integraciones', 'Seguridad', 'Actualizaciones'].every(t => tarjetasCfg().includes(t)));
+  document.dispatchEvent(new CustomEvent('rc-plan', { detail:{ plan:'completo', modulos: ['tablero', 'caja', 'ventas', 'inventario', 'configuracion', 'ap-tienda'], rol:'' } })); await wait();
+  $('.nav-item[data-view="configuracion"]').click(); await wait(300);
+  check('solo Autopartes: Configuración con lo general y la tienda', tarjetasCfg().join(',') === 'Apariencia,Tienda,Datos y respaldos,Seguridad,Actualizaciones');
+  document.querySelector('#cfgTiendaBtn').click(); await wait(300);
+  check('"Configurar" abre los datos de la tienda', $('#mgmtFormTitle').textContent === 'Configurar la tienda');
+  $('#mgmtFormCancel').click(); await wait();
+  document.dispatchEvent(new CustomEvent('rc-plan', { detail:{ plan:'completo', modulos: ['tablero', 'caja', 'ventas', 'inventario', 'configuracion'], rol:'' } })); await wait();
+  check('sin permiso de la tienda, tampoco su tarjeta', tarjetasCfg().join(',') === 'Apariencia,Datos y respaldos,Seguridad,Actualizaciones');
+  document.dispatchEvent(new CustomEvent('rc-plan', { detail:{ plan:'completo', modulos: ['cobros', 'configuracion'], rol:'' } })); await wait();
+  $('.nav-item[data-view="configuracion"]').click(); await wait(300);
+  const ajustesVisibles = () => [...document.querySelectorAll('.view[data-view="configuracion"] [data-ajuste]')].filter(x => x.offsetParent !== null).map(x => x.dataset.ajuste);
+  check('solo Cobros: sin los ajustes de contratos, edificios ni liquidaciones', tarjetasCfg().includes('Despacho') && !tarjetasCfg().includes('Abogado') && !tarjetasCfg().includes('Liquidaciones por edificio') &&
+    ajustesVisibles().includes('moneda') && ajustesVisibles().includes('whatsappModo') && !ajustesVisibles().includes('diaPago') && !ajustesVisibles().includes('comisionTipo') && !ajustesVisibles().includes('itbisComision') &&
+    !$('[data-correo-open]').closest('.cfg-row').hidden && $('[data-didit-open]').closest('.cfg-row').hidden);
+  document.dispatchEvent(new CustomEvent('rc-plan', { detail:{ plan:'completo', modulos: todasLasVistas.concat(permisosAP), rol:'' } })); await wait();
 
   $('.nav-item[data-view="proveedores"]').click(); await wait();
   check('Autopartes: Proveedores vacío, ofrece crear', $('#tableProveedores').textContent.includes('Todavía no hay proveedores'));
@@ -2001,9 +2021,14 @@
   document.dispatchEvent(new KeyboardEvent('keydown', { key:'k', ctrlKey:true, bubbles:true })); await wait();
   check('ni con la búsqueda (Ctrl+K)', !$('#buscarOverlay').classList.contains('show'));
   $('.nav-item[data-view="configuracion"]').click(); await wait(300);
+  const tarjetasCfgR = () => [...document.querySelectorAll('.view[data-view="configuracion"] .cfg-card')].filter(x => x.offsetParent !== null).map(x => x.querySelector('h3').textContent);
   check('Configuración sin lo de gestión, con el papel', [...document.querySelectorAll('.solo-completo')].every(el => el.offsetParent === null) &&
     document.querySelector('[data-ajuste="papel"]').offsetParent !== null && document.querySelector('[data-ajuste="moneda"]').offsetParent === null &&
     document.querySelector('[data-ajuste="tema"], .cfg-swatch').offsetParent !== null);
+  check('solo redactor: Configuración con lo del redactor (despacho, abogado, papel y JCE)', tarjetasCfgR().join(',') === 'Apariencia,Despacho,Valores predeterminados,Abogado,Datos y respaldos,Integraciones,Mi cuenta,Seguridad,Actualizaciones' &&
+    ['despacho', 'despachoTelefono', 'papel', 'abogadoNombre'].every(k => document.querySelector('[data-ajuste="' + k + '"]').offsetParent !== null) &&
+    ['firma', 'whatsappModo', 'datosPago', 'salida', 'diaPago'].every(k => document.querySelector('[data-ajuste="' + k + '"]').offsetParent === null) &&
+    $('[data-correo-open]').offsetParent === null && $('[data-didit-open]').offsetParent !== null);
   check('"Mi cuenta" con su correo y la empresa', !$('#cfgCuenta').hidden && $('#cfgCuentaEmail').textContent.includes('redactor@prueba.do') && $('#cfgCuentaNombre').textContent.includes('Bufete de prueba'));
   $('#btnAyuda').click(); await wait();
   check('la ayuda ofrece solo el redactor', [...document.querySelectorAll('.tour-menu-grid [data-tour]')].filter(b => !b.hidden).map(b => b.dataset.tour).join(',') === 'general,redactor');

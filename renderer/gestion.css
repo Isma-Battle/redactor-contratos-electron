@@ -1458,8 +1458,8 @@ body[data-plan="redactor"] .side-nav .nav-item:not([data-view="redactor"]):not([
 body[data-plan="redactor"] .side-nav .nav-label,
 body[data-plan="redactor"] #btnBuscar,
 body[data-plan="redactor"] .solo-completo{display:none !important;}
-/* De los valores predeterminados solo queda el papel de impresión. */
-body[data-plan="redactor"] .cfg-field:has([data-ajuste]):not(:has([data-ajuste="papel"])){display:none;}
+/* Configuración: solo lo general y lo de las secciones permitidas (data-cfg, gestion.js). */
+.mgmt-config [hidden]{display:none !important;}
 
 /* ---------- Liquidaciones: por mes o todo ---------- */
 .liq-modo{flex-shrink:0;}

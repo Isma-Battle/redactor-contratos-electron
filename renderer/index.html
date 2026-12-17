@@ -1969,7 +1969,7 @@
         </div>
       </section>
 
-      <section class="mgmt-card cfg-card cfg-wide solo-completo">
+      <section class="mgmt-card cfg-card cfg-wide" data-cfg="alq fin leg red">
         <h3>Despacho</h3>
         <p class="cfg-desc">Aparece en recibos, estados de cuenta y recordatorios de pago.</p>
         <div class="cfg-fields">
@@ -1977,47 +1977,47 @@
             <input type="text" data-ajuste="despacho" placeholder="Ej: Bufete García &amp; Asociados"></label>
           <label class="cfg-field"><span>Teléfono de contacto</span>
             <input type="tel" data-ajuste="despachoTelefono" placeholder="809-000-0000"></label>
-          <label class="cfg-field"><span>Firma de los recordatorios de pago</span>
+          <label class="cfg-field" data-cfg="alq fin leg"><span>Firma de los recordatorios de pago</span>
             <input type="text" data-ajuste="firma" placeholder="La administración"></label>
-          <label class="cfg-field"><span>Abrir WhatsApp con</span>
+          <label class="cfg-field" data-cfg="alq fin"><span>Abrir WhatsApp con</span>
             <select data-ajuste="whatsappModo"><option value="wame">El navegador (wa.me)</option><option value="app">La app de WhatsApp (más rápido)</option><option value="web">WhatsApp Web</option></select></label>
-          <label class="cfg-field" style="grid-column:1 / -1"><span>Datos para recibir pagos ({datos_pago} en los mensajes)</span>
+          <label class="cfg-field" data-cfg="alq fin" style="grid-column:1 / -1"><span>Datos para recibir pagos ({datos_pago} en los mensajes)</span>
             <textarea data-ajuste="datosPago" rows="2" placeholder="Banco Popular · Cta. 123-456789-0 · a nombre de..."></textarea></label>
         </div>
       </section>
 
-      <section class="mgmt-card cfg-card cfg-wide">
+      <section class="mgmt-card cfg-card cfg-wide" data-cfg="alq fin leg red">
         <h3>Valores predeterminados</h3>
         <p class="cfg-desc">Se proponen al crear contratos, gastos y edificios nuevos; en cada uno se pueden cambiar.</p>
         <div class="cfg-fields">
-          <label class="cfg-field"><span>Moneda</span>
+          <label class="cfg-field" data-cfg="alq fin"><span>Moneda</span>
             <select data-ajuste="moneda"><option>RD$</option><option>US$</option><option>€</option><option>$</option></select></label>
-          <label class="cfg-field"><span>Día de pago</span>
+          <label class="cfg-field" data-cfg="alq"><span>Día de pago</span>
             <input type="number" min="1" max="31" step="1" data-ajuste="diaPago" data-tipo="numero"></label>
-          <label class="cfg-field"><span>Duración de los contratos (meses)</span>
+          <label class="cfg-field" data-cfg="alq"><span>Duración de los contratos (meses)</span>
             <input type="number" min="1" max="120" step="1" data-ajuste="duracionMeses" data-tipo="numero"></label>
-          <label class="cfg-field"><span>Aviso de vencimiento (días antes)</span>
+          <label class="cfg-field" data-cfg="alq"><span>Aviso de vencimiento (días antes)</span>
             <input type="number" min="1" max="180" step="1" data-ajuste="avisoDias" data-tipo="numero"></label>
-          <label class="cfg-field"><span>Recargo por mora</span>
+          <label class="cfg-field" data-cfg="alq"><span>Recargo por mora</span>
             <select data-ajuste="moraTipo"><option value="ninguna">Sin recargo</option><option value="porcentaje">Porcentaje de la cuota</option><option value="fijo">Monto fijo</option></select></label>
-          <label class="cfg-field"><span>Valor del recargo</span>
+          <label class="cfg-field" data-cfg="alq"><span>Valor del recargo</span>
             <input type="number" min="0" step="0.01" data-ajuste="moraValor" data-tipo="numero" placeholder="Ej: 5"></label>
-          <label class="cfg-field"><span>Días de gracia</span>
+          <label class="cfg-field" data-cfg="alq"><span>Días de gracia</span>
             <input type="number" min="0" max="60" step="1" data-ajuste="moraGracia" data-tipo="numero"></label>
-          <label class="cfg-field"><span>Comisión del abogado en edificios nuevos</span>
+          <label class="cfg-field" data-cfg="edificios"><span>Comisión del abogado en edificios nuevos</span>
             <select data-ajuste="comisionTipo"><option value="porcentaje">Porcentaje de lo cobrado</option><option value="fijo">Monto fijo por apartamento alquilado</option><option value="ninguna">Sin comisión</option></select></label>
-          <label class="cfg-field"><span>Valor de la comisión</span>
+          <label class="cfg-field" data-cfg="edificios"><span>Valor de la comisión</span>
             <input type="number" min="0" step="0.01" data-ajuste="comisionValor" data-tipo="numero" placeholder="Ej: 10"></label>
           <label class="cfg-field"><span>Papel para imprimir</span>
             <select data-ajuste="papel"><option value="Letter">Carta</option><option value="A4">A4</option><option value="Legal">Oficio</option></select></label>
-          <label class="cfg-field"><span>Recibos y estados de cuenta</span>
+          <label class="cfg-field" data-cfg="alq fin leg"><span>Recibos y estados de cuenta</span>
             <select data-ajuste="salida"><option value="navegador">Abrir en el navegador para imprimir</option><option value="pdf">Guardar como PDF</option></select></label>
-          <label class="cfg-field"><span>ITBIS sobre la comisión (%)</span>
+          <label class="cfg-field" data-cfg="liquidaciones"><span>ITBIS sobre la comisión (%)</span>
             <input type="number" min="0" max="100" step="0.01" data-ajuste="itbisComision" data-tipo="numero" placeholder="Vacío: no se aplica"></label>
         </div>
       </section>
 
-      <section class="mgmt-card cfg-card cfg-wide solo-completo">
+      <section class="mgmt-card cfg-card cfg-wide" data-cfg="alq leg red">
         <h3>Abogado</h3>
         <p class="cfg-desc">Para los campos "Generales del abogado", su cédula y matrícula en los documentos.</p>
         <div class="cfg-fields">
@@ -2034,10 +2034,18 @@
         </div>
       </section>
 
-      <section class="mgmt-card cfg-card cfg-wide solo-completo">
+      <section class="mgmt-card cfg-card cfg-wide" data-cfg="liquidaciones">
         <h3>Liquidaciones por edificio</h3>
         <p class="cfg-desc">Si un edificio descuenta los gastos, se restan de lo que se transfiere al propietario en su liquidación. Si no, la liquidación solo descuenta tu comisión.</p>
         <div class="cfg-fields" id="cfgLiqEdificios"></div>
+      </section>
+
+      <section class="mgmt-card cfg-card" data-cfg="ap-tienda">
+        <h3>Tienda</h3>
+        <div class="cfg-row">
+          <div><strong>Datos de la tienda</strong><span>Nombre, RNC, moneda, ITBIS, NCF, impresora y formato del ticket.</span></div>
+          <button type="button" class="btn-panel" id="cfgTiendaBtn">Configurar</button>
+        </div>
       </section>
 
       <section class="mgmt-card cfg-card">
@@ -2060,13 +2068,13 @@
         </div>
       </section>
 
-      <section class="mgmt-card cfg-card solo-completo">
+      <section class="mgmt-card cfg-card" data-cfg-auto>
         <h3>Integraciones</h3>
-        <div class="cfg-row">
+        <div class="cfg-row" data-cfg="alq leg red">
           <div><strong>Verificación de cédulas con la JCE (Didit)</strong><span id="cfgDidit">—</span></div>
           <button type="button" class="btn-panel" data-didit-open>Configurar</button>
         </div>
-        <div class="cfg-row">
+        <div class="cfg-row" data-cfg="alq fin">
           <div><strong>Correo para recordatorios</strong><span id="cfgCorreo">—</span></div>
           <button type="button" class="btn-panel" data-correo-open>Configurar</button>
         </div>
