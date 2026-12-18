@@ -67,7 +67,7 @@ docker exec -it renthouse-cuentas node consola.mjs nueva-clave tucorreo@gmail.co
 | `/cuenta/salir` | sí | Cerrar la sesión de ese equipo |
 | `/cuenta/cambiar-clave` | sí | `{ actual, nueva }` (cierra las otras sesiones) |
 | `/cuenta/verificar-clave` | sí | `{ clave }` (quitar el PIN olvidado) |
-| `/admin` | sí | Empresas y usuarios (`accion`: `empresas-listar`, `usuarios-crear`...) |
+| `/admin` | sí | Empresas y usuarios (`accion`: `empresas-listar`, `empresa-crear`, `empresa-borrar`, `usuario-crear`...) |
 | `/sync` | sí | `{ rev, cambios: [{ c, id, base, datos }] }` |
 
 Sesión: `Authorization: Bearer <token>`. Un 401 responde `session_expired`.
@@ -130,3 +130,8 @@ PRUEBA_DATABASE_URL=postgres://renthouse:prueba123@127.0.0.1:55432/renthouse npm
 
 La prueba de integración **borra las tablas** de esa base: nunca la
 apuntes a la de producción.
+
+El vendedor puede eliminar una empresa desde **Configuración → Usuarios y
+permisos → ⋯ → Eliminar empresa y datos**. Esta acción elimina también sus
+usuarios, sesiones, licencias vinculadas y registros sincronizados. La cuenta
+vendedora no se puede eliminar desde el programa.

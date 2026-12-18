@@ -87,7 +87,7 @@ const APPS_SIM = {
 };
 const cuentasSim = {
   // Módulos de la empresa (como en servidor-cuentas/src/modulos.mjs).
-  empresa: { id: 'emp-prueba', nombre: 'Bufete de prueba', modulos: ['legal', 'redactor'], maxUsuarios: 2, maxEquipos: 0, notas: '' },
+  empresa: { id: 'emp-prueba', nombre: 'Bufete de prueba', modulos: ['legal', 'redactor'], maxUsuarios: 2, maxEquipos: 0, notas: '', deleted: false },
   usuarios: [
     { id: 'u-red', email: 'redactor@prueba.do', nombre: 'Solo redactor', clave: 'clave-redactor', rol: '', modulos: ['redactor', 'configuracion'] },
     { id: 'u-comp', email: 'completo@prueba.do', nombre: 'Gestión completa', clave: 'clave-completo', rol: '', modulos: null },
@@ -132,6 +132,7 @@ function atenderCuentas(ruta, cuerpo, auth) {
   s.llamadas.push(Object.assign({ ruta, conSesion: !!auth }, ruta === '/sync' ? { cambios: (cuerpo.cambios || []).length } : cuerpo,
     cuerpo.clave ? { clave: '***' } : {}, cuerpo.actual ? { actual: '***', nueva: '***' } : {}));
   if (s.caido === 'red') throw new TypeError('fetch failed');
+  if (s.caido === 'incompleto') return [200, { ok: false }];
   if (s.caido) return [s.caido, null];
   if (ruta === '/cuenta/entrar') {
     const u = s.usuarios.find(x => x.email === String(cuerpo.email || '').toLowerCase());
@@ -174,7 +175,12 @@ function atenderCuentas(ruta, cuerpo, auth) {
     const empresaPublica = () => ({ id: s.empresa.id, nombre: s.empresa.nombre, modulos: s.empresa.modulos.slice(), maxUsuarios: s.empresa.maxUsuarios,
       maxEquipos: s.empresa.maxEquipos, notas: s.empresa.notas, suspendida: false });
     if (yo.rol === 'vendedor' && cuerpo.accion === 'empresas-listar') {
-      return [200, { ok: true, empresas: [Object.assign(empresaPublica(), { usuarios: 3, registros: Object.keys(s.registros).length, ultimoIngreso: null })] }];
+      return [200, { ok: true, empresas: s.empresa.deleted ? [] : [Object.assign(empresaPublica(), { usuarios: 3, registros: Object.keys(s.registros).length, ultimoIngreso: null })] }];
+    }
+    if (yo.rol === 'vendedor' && cuerpo.accion === 'empresa-borrar') {
+      if (cuerpo.id !== s.empresa.id || s.empresa.deleted) return [200, { ok: false, reason: 'not_found' }];
+      s.empresa.deleted = true;
+      return [200, { ok: true }];
     }
     if (yo.rol === 'vendedor' && cuerpo.accion === 'empresa-guardar') {
       if ('modulos' in cuerpo) s.empresa.modulos = cuerpo.modulos;
@@ -278,6 +284,16 @@ dialog.showSaveDialog = async (win, opts) => {
 
 const { buildXlsx } = require(path.join(PROJECT, 'xlsx-writer'));
 const xlsxPath = path.join(TMP, 'export.xlsx');
+const inventoryImportXlsx = path.join(fixtures, 'inventario-import.xlsx');
+const columnasInventario = ['Código', 'Descripción', 'Marca', 'No. de parte', 'Equivalencias', 'Categoría', 'Vehículos', 'Ubicación',
+  'Proveedor', 'Existencia', 'Mínimo', 'Costo', 'Precio', 'Precio mayor', 'ITBIS'];
+fs.writeFileSync(inventoryImportXlsx, buildXlsx([{ name:'Inventario',
+  columns:columnasInventario.map(header => ({ header, type:['Existencia', 'Mínimo'].includes(header) ? 'number' : ['Costo', 'Precio', 'Precio mayor'].includes(header) ? 'money' : 'text' })),
+  rows:[
+    ['FIL-0231', 'Filtro de aceite', 'Denso', '', '', 'Filtros', 'Toyota Corolla 2009-2013', '', 'Repuestos del Caribe SRL', 99, 3, 150, 295, 250, 'Sí'],
+    ['BUJ-123', 'Bujía importada', 'NGK', '', '', 'Filtros', '', '', '', 4, 0, 100, 350, 300, 'Sí']
+  ]
+}]));
 ipcMain.removeHandler('rc-export-xlsx');
 ipcMain.handle('rc-export-xlsx', (_e, payload) => {
   fs.writeFileSync(xlsxPath, buildXlsx(payload.sheets));
@@ -327,6 +343,7 @@ const abiertosWord = [];
 const abrirOriginal = dialog.showOpenDialog.bind(dialog);
 dialog.showOpenDialog = async (win, opts) => {
   // "Abrir…" del redactor: primero el .docx que guardó la app, después el "hecho en Word".
+  if (opts && opts.title === 'Importar productos de inventario') return { canceled: false, filePaths: [inventoryImportXlsx] };
   if (opts && opts.title === 'Abrir documento') {
     const archivo = abiertosWord.length === 0 && wordsGuardados.length ? wordsGuardados[wordsGuardados.length - 1].destino : docxWord;
     abiertosWord.push(archivo);

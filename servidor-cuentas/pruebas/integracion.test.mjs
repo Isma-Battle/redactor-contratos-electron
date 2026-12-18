@@ -175,7 +175,11 @@ test('servidor de cuentas de punta a punta', { skip: !URL_BASE && 'sin PRUEBA_DA
     assert.equal(e.ok, true, JSON.stringify(e));
     const sol = await post('/cuenta/entrar', { email: 'sol@sol.do', clave: e.claveTemporal, equipo: 'pc-sol' });
     assert.equal(sol.ok, true);
-    assert.equal((await post('/cuenta/entrar', { email: 'sol@sol.do', clave: e.claveTemporal, equipo: 'pc-sol-2' })).reason, 'device_limit');
+    assert.equal(sol.usuario.debeCambiar, true);
+    assert.equal((await post('/cuenta/cambiar-clave', { actual: e.claveTemporal, nueva: 'clave-sol-segura' }, sol.sesion)).ok, true);
+    assert.equal((await post('/cuenta/entrar', { email: 'sol@sol.do', clave: 'clave-sol-segura', equipo: 'pc-sol' })).ok, true);
+    assert.equal((await post('/cuenta/entrar', { email: 'sol@sol.do', clave: e.claveTemporal, equipo: 'pc-sol-2' })).reason, 'bad_credentials');
+    assert.equal((await post('/cuenta/entrar', { email: 'sol@sol.do', clave: 'clave-sol-segura', equipo: 'pc-sol-2' })).reason, 'device_limit');
     const s1 = await post('/sync', { rev: 0, cambios: [{ c: 'inquilinos', id: 'inq1', base: null, datos: { id: 'inq1', nombre: 'Juan' } }] }, sol.sesion);
     assert.equal(s1.ok, true);
     assert.ok(!s1.cambios.some(x => x.c === 'productos'), 'no ve datos de otra empresa');
@@ -192,6 +196,21 @@ test('servidor de cuentas de punta a punta', { skip: !URL_BASE && 'sin PRUEBA_DA
     const g = await post('/admin', { accion: 'empresa-guardar', id: e.empresa.id, suspendida: true }, v.sesion);
     assert.equal(g.empresa.suspendida, true);
     assert.equal((await post('/sync', { rev: 0, cambios: [] }, sol.sesion)).reason, 'disabled');
+
+    assert.equal((await post('/admin', { accion: 'empresa-borrar', id: '00000000-0000-0000-0000-000000000000' }, v.sesion)).reason, 'not_found');
+    assert.equal((await post('/admin', { accion: 'empresa-borrar', id: v.empresa.id }, v.sesion)).reason, 'forbidden',
+      'el vendedor no puede borrar su propia cuenta');
+    const borrada = await post('/admin', { accion: 'empresa-borrar', id: e.empresa.id }, v.sesion);
+    assert.equal(borrada.ok, true);
+    assert.equal((await post('/cuenta/sesion', {}, sol.sesion)).status, 401, 'el borrado cierra las sesiones del cliente');
+    assert.equal((await post('/cuenta/entrar', { email: 'sol@sol.do', clave: 'clave-sol-segura', equipo: 'pc-sol' })).reason, 'bad_credentials');
+    const despues = await post('/admin', { accion: 'empresas-listar' }, v.sesion);
+    assert.ok(!despues.empresas.some(x => x.id === e.empresa.id));
+    const db = new pg.Client({ connectionString: URL_BASE });
+    await db.connect();
+    assert.equal((await db.query('SELECT count(*) FROM registros WHERE empresa_id = $1', [e.empresa.id])).rows[0].count, '0',
+      'el borrado elimina también los registros sincronizados');
+    await db.end();
   });
 
   await t.test('demasiados intentos bloquean la cuenta un rato', async () => {

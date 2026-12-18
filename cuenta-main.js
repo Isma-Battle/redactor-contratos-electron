@@ -64,6 +64,10 @@ module.exports = function iniciarCuenta({ app, ipcMain, safeStorage, writeLog, d
       const r = await fetch(URL + ruta, { method: 'POST', headers, body: JSON.stringify(cuerpo || {}), signal: ctrl.signal });
       if ([502, 503, 504].includes(r.status)) return { ok: false, reason: 'offline', status: r.status };
       const j = await r.json().catch(() => ({ ok: false, reason: 'bad_response' }));
+      if (!j || typeof j !== 'object' || Array.isArray(j) || typeof j.ok !== 'boolean' ||
+          (!j.ok && typeof j.reason !== 'string')) {
+        return { ok: false, reason: 'bad_response', status: r.status };
+      }
       if (r.status === 401) {
         // La sesión ya no vale (cerrada, suspendida o vencida): se olvida.
         const c = leerCuenta();

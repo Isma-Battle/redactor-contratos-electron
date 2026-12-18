@@ -1837,6 +1837,14 @@
   $('#mf-itbis').checked = false;
   await submit();
   check('producto agotado y exento', stockDe('BAT-12').includes('Agotado') && $('[data-count="stockBajo"]').textContent === '2' && $('#invStats').textContent.includes('Existencia baja'));
+  $('#btnImportarProductos').click(); await wait(500);
+  check('previsualiza productos nuevos y existentes antes de importar', (noticeText() || '').includes('agregarán 1 producto') &&
+    (noticeText() || '').includes('actualizarán 1 producto existente') && (noticeText() || '').includes('se conservará'));
+  await okNotice(); await wait(500);
+  check('importa productos y conserva la existencia existente', $('#tableProductos').textContent.includes('Bujía importada') &&
+    filaDe('FIL-0231').children[1].textContent.includes('Denso') && stockDe('FIL-0231') === '2 · baja' && stockDe('BUJ-123') === '4');
+  check('muestra el resultado de la importación', (noticeText() || '').includes('1 producto agregado') && (noticeText() || '').includes('1 producto actualizado'));
+  await okNotice();
   filaDe('FIL-0231').querySelector('[data-act="ap-etiquetas"]').click(); await wait();
   check('etiqueta con QR del producto', $('#mgmtFormFields .ap-qr-muestra svg') !== null);
   const impresasAntes = impresos.length;
@@ -2009,6 +2017,9 @@
   await prueba({ caido:502 });
   await entrarCon('redactor@prueba.do', 'clave-redactor');
   check('servidor con error 502: también "sin conexión"', !gateLic.classList.contains('gate-hidden') && /conex/i.test(estadoLic()));
+  await prueba({ caido:'incompleto' });
+  await entrarCon('redactor@prueba.do', 'clave-redactor');
+  check('respuesta incompleta del servidor: explica el problema al entrar', !gateLic.classList.contains('gate-hidden') && /mensaje incompleto/i.test(estadoLic()));
   await prueba({ caido:null });
 
   // El plan sale del token firmado
@@ -2193,6 +2204,14 @@
   check('guardar la empresa con Autopartes', srv.llamadas.filter(l => l.accion === 'empresa-guardar').pop().modulos.join(',') === 'legal,autopartes,redactor' &&
     !!$('#cfgUsuariosLista .mod-chip[data-mod="autopartes"]'));
   await okNotice();
+  document.querySelector('#cfgUsuariosLista [data-menu]').click();
+  document.querySelector('#cfgUsuariosLista [data-act="emp-borrar"]').click(); await wait(200);
+  check('eliminar empresa pide confirmar el borrado definitivo de sus datos',
+    (noticeText() || '').includes('registros sincronizados') && (noticeText() || '').includes('no se puede deshacer'));
+  $('#noticeOkBtn').click(); await wait(700);
+  srv = await prueba();
+  check('el vendedor elimina la empresa y esta desaparece de la lista',
+    srv.llamadas.some(l => l.accion === 'empresa-borrar' && l.id === 'emp-prueba') && $('#cfgUsuariosLista').textContent.includes('Sin empresas'));
 
   // Le quitan el acceso: al renovar la sesión se cierra el programa
   await entrarCon('admin@prueba.do', 'clave-admin');

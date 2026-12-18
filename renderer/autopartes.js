@@ -1273,9 +1273,11 @@
     const costos = perm('ap-costos');
     if (G.vistaPermitida('inventario')) hojas.push({ name:'Inventario', columns:[{ header:'Código', width:14 }, { header:'Descripción', width:32 }, { header:'Marca', width:14 },
         { header:'No. de parte', width:16 }, { header:'Equivalencias', width:18 }, { header:'Categoría', width:16 }, { header:'Vehículos', width:30 }, { header:'Ubicación', width:12 }, { header:'Proveedor', width:22 },
-        { header:'Existencia', type:'number', width:10 }, { header:'Mínimo', type:'number', width:9 }].concat(costos ? [{ header:'Costo', type:'money', width:12 }] : [], [{ header:'Precio', type:'money', width:12 }, { header:'Precio mayor', type:'money', width:12 }]),
+    { header:'Existencia', type:'number', width:10 }, { header:'Mínimo', type:'number', width:9 }].concat(costos ? [{ header:'Costo', type:'money', width:12 }] : [],
+      [{ header:'Precio', type:'money', width:12 }, { header:'Precio mayor', type:'money', width:12 }, { header:'ITBIS', width:10 }]),
       rows: db().productos.slice().sort((a, b) => a.nombre.localeCompare(b.nombre)).map(p => [p.codigo, p.nombre, p.marca, p.numeroParte, p.equivalencias, p.categoria, p.vehiculos, p.ubicacion,
-        proveedorNombre(p.proveedorId), stockDe(p), Number(p.stockMinimo) || 0].concat(costos ? [Number(p.costo) || 0] : [], [Number(p.precio) || 0, Number(p.precioMayor) || 0])) });
+    proveedorNombre(p.proveedorId), stockDe(p), Number(p.stockMinimo) || 0].concat(costos ? [Number(p.costo) || 0] : [],
+      [Number(p.precio) || 0, Number(p.precioMayor) || 0, p.itbis === false ? 'Exento' : 'Sí'])) });
     if (G.vistaPermitida('ventas')) hojas.push({ name:'Ventas', columns:[{ header:'Factura', width:9 }, { header:'NCF', width:14 }, { header:'Fecha', type:'date', width:11 }, { header:'Cliente', width:26 },
         { header:'RNC / Cédula', width:15 }, { header:'Pago', width:18 }, { header:'Productos', width:40 }, { header:'Descuento', type:'money', width:12 }, { header:'Subtotal', type:'money', width:13 },
         { header:'ITBIS', type:'money', width:12 }, { header:'Total', type:'money', width:13 }, { header:'Saldo', type:'money', width:12 }, { header:'Estado', width:10 }],
@@ -1298,6 +1300,157 @@
     if (!r.ok) { await ui.showNotice('No se pudo exportar: ' + r.error, 'Error al exportar'); return; }
     if (await ui.showConfirmDialog('Guardado: ' + r.name + '. ¿Abrirlo en Excel?', 'Exportado')) window.rcExport.openLast();
   });
+  $('btnImportarProductos').addEventListener('click', importarProductos);
+
+  const normalizarEncabezado = (v) => normalize(String(v == null ? '' : v)).replace(/[^a-z0-9]/g, '');
+  const COLUMNAS_IMPORTACION = {
+    codigo: ['codigo', 'codigodebarras', 'sku', 'code'],
+    numeroParte: ['numerodeparte', 'numeroparte', 'nodeparte', 'oem', 'partnumber'],
+    nombre: ['descripcion', 'nombre', 'pieza', 'producto', 'description', 'name'],
+    marca: ['marca', 'brand'],
+    categoria: ['categoria', 'category'],
+    vehiculos: ['vehiculos', 'vehiculoscompatibles', 'compatibilidad', 'vehicles'],
+    equivalencias: ['equivalencias', 'numerosequivalentes', 'equivalents'],
+    ubicacion: ['ubicacion', 'almacen', 'location'],
+    proveedor: ['proveedor', 'proveedorhabitual', 'supplier'],
+    stock: ['existencia', 'stock', 'cantidad', 'quantity'],
+    stockMinimo: ['minimo', 'stockminimo', 'existenciaminima', 'minimum'],
+    costo: ['costo', 'cost'],
+    precio: ['precio', 'preciodeventa', 'price'],
+    precioMayor: ['preciomayor', 'preciomayorista', 'wholesaleprice'],
+    itbis: ['itbis', 'llevaitbis', 'impuesto']
+  };
+  function numeroImportado(value, entero){
+    if (typeof value === 'number') return Number.isFinite(value) ? value : NaN;
+    let s = String(value == null ? '' : value).trim().replace(/[^\d,.-]/g, '');
+    if (!s) return NaN;
+    const coma = s.lastIndexOf(','), punto = s.lastIndexOf('.');
+    if (coma > punto) s = s.replace(/\./g, '').replace(',', '.');
+    else if (punto > coma) s = s.replace(/,/g, '');
+    else if (coma >= 0) s = s.slice(coma + 1).length === 3 ? s.replace(/,/g, '') : s.replace(',', '.');
+    const n = Number(s);
+    return Number.isFinite(n) && n >= 0 && (!entero || Number.isInteger(n)) ? n : NaN;
+  }
+  function valorItbis(value){
+    if (typeof value === 'boolean') return value;
+    const s = normalizarEncabezado(value);
+    if (['si', 'yes', 'true', '1', 'grava'].includes(s)) return true;
+    if (['no', 'false', '0', 'exento'].includes(s)) return false;
+    return null;
+  }
+  async function importarProductos(){
+    if (!window.rcInventory) { await ui.showNotice('La importación desde Excel solo está disponible en la aplicación de escritorio.'); return; }
+    const button = $('btnImportarProductos');
+    button.disabled = true;
+    try {
+      const archivo = await window.rcInventory.importProducts();
+      if (!archivo || archivo.canceled) return;
+      if (!archivo.ok) { await ui.showNotice(archivo.error || 'No se pudo abrir el archivo.', 'Importar inventario'); return; }
+
+      const encabezados = archivo.headers.map(normalizarEncabezado);
+      const indices = {};
+      Object.entries(COLUMNAS_IMPORTACION).forEach(([key, aliases]) => {
+        indices[key] = encabezados.findIndex(h => aliases.includes(h));
+      });
+      if (indices.nombre < 0 || indices.precio < 0) {
+        await ui.showNotice('La hoja "' + archivo.sheetName + '" debe incluir columnas de Descripción y Precio. Usa el archivo exportado desde Inventario como plantilla.', 'Formato de Excel');
+        return;
+      }
+
+      const filaVacia = (values) => values.every(v => String(v == null ? '' : v).trim() === '');
+      const productosPorCodigo = new Map(db().productos.filter(p => p.codigo).map(p => [normalize(p.codigo), p]));
+      const codigosEnArchivo = new Set();
+      const nuevos = [], actualizados = [], errores = [];
+      let filasVacias = 0;
+      archivo.rows.forEach(row => {
+        const values = row.values;
+        if (filaVacia(values)) { filasVacias++; return; }
+        const get = (key) => indices[key] >= 0 ? values[indices[key]] : undefined;
+        const codigo = String(get('codigo') == null ? '' : get('codigo')).trim();
+        const claveCodigo = codigo ? normalize(codigo) : '';
+        if (claveCodigo && codigosEnArchivo.has(claveCodigo)) {
+          errores.push('Fila ' + row.line + ': el código "' + codigo + '" está repetido en el archivo.');
+          return;
+        }
+        if (claveCodigo) codigosEnArchivo.add(claveCodigo);
+        const existente = claveCodigo ? productosPorCodigo.get(claveCodigo) : null;
+        const nombre = String(get('nombre') == null ? '' : get('nombre')).trim();
+        if (!nombre) { errores.push('Fila ' + row.line + ': falta la descripción.'); return; }
+        const precio = numeroImportado(get('precio'), false);
+        if (Number.isNaN(precio)) { errores.push('Fila ' + row.line + ': el precio debe ser un número igual o mayor que cero.'); return; }
+        const stock = !existente && indices.stock >= 0 && String(get('stock') == null ? '' : get('stock')).trim() !== '' ? numeroImportado(get('stock'), true) : 0;
+        const minimo = indices.stockMinimo >= 0 && String(get('stockMinimo') == null ? '' : get('stockMinimo')).trim() !== '' ? numeroImportado(get('stockMinimo'), true) : 0;
+        const costo = perm('ap-costos') && indices.costo >= 0 && String(get('costo') == null ? '' : get('costo')).trim() !== '' ? numeroImportado(get('costo'), false) : 0;
+        const precioMayor = indices.precioMayor >= 0 && String(get('precioMayor') == null ? '' : get('precioMayor')).trim() !== '' ? numeroImportado(get('precioMayor'), false) : 0;
+        if ([stock, minimo, precioMayor].concat(perm('ap-costos') && indices.costo >= 0 ? [costo] : []).some(Number.isNaN)) {
+          errores.push('Fila ' + row.line + ': existencia, mínimo y precios deben ser números iguales o mayores que cero; existencia y mínimo deben ser enteros.');
+          return;
+        }
+        const categoria = String(get('categoria') == null ? '' : get('categoria')).trim();
+        if (categoria && !CATEGORIAS.some(c => normalize(c) === normalize(categoria))) {
+          errores.push('Fila ' + row.line + ': la categoría "' + categoria + '" no existe en Autopartes.');
+          return;
+        }
+        const proveedor = String(get('proveedor') == null ? '' : get('proveedor')).trim();
+        const proveedorEncontrado = proveedor ? db().proveedores.find(p => normalize(p.nombre) === normalize(proveedor)) : null;
+        if (proveedor && !proveedorEncontrado) {
+          errores.push('Fila ' + row.line + ': no se encontró el proveedor "' + proveedor + '".');
+          return;
+        }
+        const itbis = indices.itbis >= 0 && String(get('itbis') == null ? '' : get('itbis')).trim() !== '' ? valorItbis(get('itbis')) : null;
+        if (itbis === null && indices.itbis >= 0 && String(get('itbis') == null ? '' : get('itbis')).trim() !== '') {
+          errores.push('Fila ' + row.line + ': ITBIS debe ser Sí/No o Exento.');
+          return;
+        }
+        const campos = { nombre, precio };
+        ['codigo', 'numeroParte', 'marca', 'categoria', 'vehiculos', 'equivalencias', 'ubicacion'].forEach(key => {
+          if (indices[key] >= 0) campos[key] = String(get(key) == null ? '' : get(key)).trim();
+        });
+        if (indices.proveedor >= 0) campos.proveedorId = proveedorEncontrado ? proveedorEncontrado.id : '';
+        if (perm('ap-costos') && indices.costo >= 0) campos.costo = costo;
+        if (indices.precioMayor >= 0) campos.precioMayor = precioMayor;
+        if (indices.stockMinimo >= 0) campos.stockMinimo = minimo;
+        if (itbis !== null) campos.itbis = itbis;
+        const entrada = { existente, campos, stock };
+        (existente ? actualizados : nuevos).push(entrada);
+      });
+
+      if (errores.length) {
+        const muestra = errores.slice(0, 8).join('\n') + (errores.length > 8 ? '\n… y ' + (errores.length - 8) + ' error(es) más.' : '');
+        await ui.showNotice('No se importó nada. Corrige estos errores en el Excel y vuelve a intentarlo:\n\n' + muestra, 'Revisar Excel');
+        return;
+      }
+      if (!nuevos.length && !actualizados.length) {
+        await ui.showNotice('La hoja no contiene productos para importar.', 'Importar inventario');
+        return;
+      }
+      const confirmacion = 'Archivo: ' + archivo.fileName + '\nSe agregarán ' + plural(nuevos.length, 'producto nuevo', 'productos nuevos') +
+        ' y se actualizarán ' + plural(actualizados.length, 'producto existente', 'productos existentes') +
+        '. La existencia de los productos existentes se conservará; los nuevos usarán la cantidad del Excel.' +
+        (filasVacias ? '\nSe omitirán ' + plural(filasVacias, 'fila vacía', 'filas vacías') + '.' : '') + '\n¿Continuar?';
+      if (!(await ui.showConfirmDialog(confirmacion, 'Importar inventario'))) return;
+
+      const productosOriginales = db().productos;
+      db().productos = productosOriginales.slice();
+      actualizados.forEach(({ existente, campos }) => {
+        const indice = db().productos.findIndex(p => p.id === existente.id);
+        if (indice >= 0) db().productos[indice] = Object.assign({}, existente, campos, { stock: existente.stock, ajustes: existente.ajustes || [] });
+      });
+      nuevos.forEach(({ campos, stock }) => db().productos.push(Object.assign({
+        id:uid('prd'), creado:new Date().toISOString(), ajustes: stock ? [{ fecha:todayStr(), antes:0, despues:stock, motivo:'Inventario importado' }] : [],
+        itbis:true, stock, stockMinimo:0, costo:0, precioMayor:0, proveedorId:''
+      }, campos)));
+      if (!(await G.persist())) { db().productos = productosOriginales; return; }
+      G.renderActive();
+      await ui.showNotice('Importación completada: ' + plural(nuevos.length, 'producto agregado', 'productos agregados') +
+        ' y ' + plural(actualizados.length, 'producto actualizado', 'productos actualizados') + '. ' +
+        (filasVacias ? plural(filasVacias, 'fila vacía omitida.', 'filas vacías omitidas.') : ''), 'Inventario importado');
+    } catch (err) {
+      await ui.showNotice('No se pudo completar la importación: ' + err.message, 'Importar inventario');
+    } finally {
+      button.disabled = false;
+    }
+  }
 
   // ---------- Acciones ----------
   const AP = window.rcAP = {

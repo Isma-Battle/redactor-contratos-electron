@@ -17,7 +17,8 @@
   },
   "dependencies": {
     "electron-updater": "^6.3.0",
-    "nodemailer": "^10.3.0"
+    "nodemailer": "^10.3.0",
+    "read-excel-file": "^9.3.29"
   },
   "devDependencies": {
     "cross-env": "^7.0.3",

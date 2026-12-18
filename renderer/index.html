@@ -1146,7 +1146,9 @@
     weak_password: 'La contraseña debe tener al menos 8 caracteres.',
     bad_email: 'Ese correo no es válido.',
     missing_fields: 'Completa todos los campos.',
-    session_expired: 'Tu sesión terminó. Vuelve a entrar.'
+    session_expired: 'Tu sesión terminó. Vuelve a entrar.',
+    bad_response: 'El servidor de cuentas respondió con un mensaje incompleto. Inténtalo de nuevo; si continúa, contacta a soporte.',
+    server_error: 'El servidor de cuentas tuvo un error. Inténtalo de nuevo más tarde.'
   };
   const mensaje = (r) => MENSAJES[r && r.reason] || 'No se pudo completar (' + ((r && r.reason) || 'sin respuesta') + ').';
 
@@ -1720,6 +1722,7 @@
         </select>
         <button type="button" class="btn-panel" data-act="ap-etiquetas-lista" data-id="" title="Etiquetas con QR de los productos de la lista">Etiquetas QR</button>
         <button type="button" class="btn-panel" id="btnInventarioExcel" title="Inventario, ventas y compras en Excel">Exportar</button>
+        <button type="button" class="btn-panel" id="btnImportarProductos" title="Importar productos desde un libro de Excel">Importar Excel</button>
         <button type="button" class="btn-brass" data-act="ap-nuevo-producto" data-id="">+ Nuevo producto</button>
       </div>
     </header>

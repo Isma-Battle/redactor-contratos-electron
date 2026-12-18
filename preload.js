@@ -76,6 +76,10 @@ contextBridge.exposeInMainWorld('rcExport', {
   openLast: () => ipcRenderer.invoke('rc-export-open')
 });
 
+contextBridge.exposeInMainWorld('rcInventory', {
+  importProducts: () => ipcRenderer.invoke('rc-inventory-import')
+});
+
 // Verificación de cédulas con la JCE vía Didit. La clave de API no pasa
 // por aquí salvo al guardarla: se queda cifrada en el proceso principal.
 contextBridge.exposeInMainWorld('rcDidit', {

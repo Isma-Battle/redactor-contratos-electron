@@ -239,6 +239,15 @@ export function crearCuentas({ base, firmar, licenciasArchivo }) {
         [e.id, n.nombre, JSON.stringify(n.modulos), n.max_usuarios, n.max_equipos, n.suspendida, n.notas]);
       return { ok: true, empresa: publicoEmpresa(await uno('SELECT * FROM empresas WHERE id = $1', [e.id])) };
     }
+    if (accion === 'empresa-borrar' && vendedor) {
+      const r = await q(`DELETE FROM empresas e
+        WHERE e.id = $1
+          AND NOT EXISTS (SELECT 1 FROM usuarios u WHERE u.empresa_id = e.id AND u.rol = 'vendedor')
+        RETURNING e.id`, [cuerpo.id]);
+      if (r.rowCount) return { ok: true };
+      const existe = await uno('SELECT 1 FROM empresas WHERE id = $1', [cuerpo.id]);
+      return { ok: false, reason: existe ? 'forbidden' : 'not_found' };
+    }
 
     // Usuarios: de su empresa (dueño) o de la indicada (vendedor).
     const empresaId = vendedor && cuerpo.empresaId ? cuerpo.empresaId : yo.empresa_id;

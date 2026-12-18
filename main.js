@@ -6,6 +6,7 @@ const os = require('os');
 const crypto = require('crypto');
 const { buildXlsx } = require('./xlsx-writer');
 const { leerDocx, construirDocx } = require('./docx-zip');
+const readExcelFile = require('read-excel-file/node');
 
 // El programa se llama CIBORA, pero sus datos siguen en la carpeta de
 // siempre (%APPDATA%\Redactor de Contratos): Electron la nombra con el
@@ -796,6 +797,34 @@ ipcMain.handle('rc-export-open', async () => {
   if (!lastExportPath) return { ok: false };
   const error = await shell.openPath(lastExportPath);
   return { ok: !error, error };
+});
+
+// Importar productos desde un libro de Excel; el renderer solo recibe valores,
+// nunca rutas ni acceso al sistema de archivos.
+ipcMain.handle('rc-inventory-import', async () => {
+  try {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Importar productos de inventario',
+      properties: ['openFile'],
+      filters: [{ name: 'Libro de Excel', extensions: ['xlsx'] }]
+    });
+    if (result.canceled || !result.filePaths[0]) return { ok: false, canceled: true };
+    const filePath = result.filePaths[0];
+    if (fs.statSync(filePath).size > 20 * 1024 * 1024) return { ok: false, error: 'El archivo supera el límite de 20 MB.' };
+
+    const sheets = await readExcelFile(filePath);
+    const sheet = sheets.find(s => s.sheet.trim().toLowerCase() === 'inventario') || sheets[0];
+    if (!sheet) return { ok: false, error: 'El libro no contiene hojas para importar.' };
+    if (!Array.isArray(sheet.data) || !sheet.data.length) return { ok: false, error: 'La hoja está vacía.' };
+    if (sheet.data.length > 20001) return { ok: false, error: 'La hoja supera el límite de 20,000 productos.' };
+    const [headers, ...data] = sheet.data;
+    if (headers.length > 100) return { ok: false, error: 'La hoja contiene demasiadas columnas.' };
+    const rows = data.map((values, index) => ({ line: index + 2, values }));
+    return { ok: true, fileName: path.basename(filePath), sheetName: sheet.sheet, headers, rows };
+  } catch (err) {
+    writeLog('rc-inventory-import ERROR:', err);
+    return { ok: false, error: 'No se pudo leer el archivo de Excel: ' + err.message };
+  }
 });
 
 // ---------------------------------------------------------------

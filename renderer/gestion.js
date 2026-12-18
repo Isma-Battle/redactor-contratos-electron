@@ -6493,7 +6493,9 @@
   const ERRORES_CUENTA = { offline:'No hay conexión con el servidor de cuentas.', forbidden:'Tu usuario no puede administrar esto.',
     limit_reached:'Ya se crearon todos los usuarios que permite el plan de esta empresa.', email_taken:'Ese correo ya tiene cuenta.',
     bad_email:'Ese correo no es válido.', bad_request:'El servidor no entendió la solicitud.', session_expired:'Tu sesión terminó. Vuelve a entrar.',
-    not_found:'No se encontró.', bad_credentials:'La contraseña actual no es correcta.', weak_password:'La contraseña debe tener al menos 8 caracteres.' };
+    not_found:'No se encontró.', bad_credentials:'La contraseña actual no es correcta.', weak_password:'La contraseña debe tener al menos 8 caracteres.',
+    bad_response:'El servidor de cuentas respondió con un mensaje incompleto. Inténtalo de nuevo; si continúa, contacta a soporte.',
+    server_error:'El servidor de cuentas tuvo un error. Inténtalo de nuevo más tarde.' };
   const errorCuenta = (r) => ERRORES_CUENTA[r && r.reason] || 'No se pudo completar (' + ((r && r.reason) || 'sin respuesta') + ').';
   const llamarAdmin = (accion, datos) => window.rcCuenta ? window.rcCuenta.admin(Object.assign({ accion }, datos || {})) : Promise.resolve({ ok:false, reason:'offline' });
   // empresaId: la empresa que está mirando el vendedor (null = la lista de empresas).
@@ -6575,7 +6577,8 @@
             '<td>' + (e.suspendida ? badge('vencido', 'Suspendida') : badge('vigente', 'Activa')) + '</td>' +
             '<td><div class="row-actions"><button type="button" class="btn-panel" data-act="usr-empresa" data-id="' + esc(e.id) + '">Usuarios</button>' +
               '<button type="button" class="btn-panel" data-act="emp-editar" data-id="' + esc(e.id) + '">Editar</button>' +
-              rowMenu([{ act:'emp-suspender', id:e.id, label: e.suspendida ? 'Reactivar' : 'Suspender', danger: !e.suspendida }]) + '</div></td></tr>').join('') + '</tbody></table>'
+              rowMenu([{ act:'emp-suspender', id:e.id, label: e.suspendida ? 'Reactivar' : 'Suspender', danger: !e.suspendida },
+                { act:'emp-borrar', id:e.id, label:'Eliminar empresa y datos', danger:true }]) + '</div></td></tr>').join('') + '</tbody></table>'
         : emptyState('Sin empresas', 'Crea la cuenta de tu primer cliente.');
       return;
     }
@@ -6795,6 +6798,14 @@
       if (!e) return;
       if (!e.suspendida && !(await ui.showConfirmDialog('Nadie de "' + e.nombre + '" podrá abrir el programa hasta que la reactives. Sus datos se conservan. ¿Suspender?', 'Suspender empresa'))) return;
       accionAdmin('empresa-guardar', { id, suspendida: !e.suspendida });
+    },
+    'emp-borrar': async (id) => {
+      const e = (usuariosCfg.empresas || []).find(x => x.id === id);
+      if (!e) return;
+      const detalle = plural(e.usuarios, 'usuario', 'usuarios') + ' y ' + plural(e.registros, 'registro sincronizado', 'registros sincronizados');
+      if (!(await ui.showConfirmDialog('Se eliminarán definitivamente "' + e.nombre + '", sus ' + detalle +
+        '. Se borrarán también sus sesiones y no se puede deshacer. ¿Continuar?', 'Eliminar empresa y datos'))) return;
+      await accionAdmin('empresa-borrar', { id });
     },
     'usr-suspender': async (id) => {
       const u = usuarioDe(id);

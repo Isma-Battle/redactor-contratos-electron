@@ -92,7 +92,10 @@ inmuebles que administra el despacho:
 - **Inventario**: piezas con código, número de parte (OEM), equivalencias, marca, categoría,
   vehículos compatibles, ubicación, costo, precio, precio mayorista, ITBIS o exento y existencia
   mínima. Etiquetas con QR (de una pieza, de la lista o de una compra), movimientos y ajustes.
-  "Exportar" saca inventario, ventas, devoluciones y compras a Excel.
+  "Exportar" saca inventario, ventas, devoluciones y compras a Excel. "Importar Excel" carga
+  productos desde una hoja llamada "Inventario" (o la primera hoja), usando la fila 1 como
+  encabezados. Los códigos existentes actualizan la ficha sin cambiar su existencia; las
+  cantidades del archivo se usan solo para productos nuevos.
 - **Compras**: órdenes de compra (se imprimen para el proveedor y luego se "reciben") y compras
   recibidas, que suman a la existencia y pasan el último costo y precio al producto.
 - **Proveedores**: datos de contacto y lo comprado en el año.
