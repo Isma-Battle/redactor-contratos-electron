@@ -1,6 +1,6 @@
 {
   "name": "redactor-contratos",
-  "version": "1.0.25",
+  "version": "1.0.26",
   "description": "CIBORA: gestión de alquileres, contratos y autopartes (Electron)",
   "main": "main.js",
   "author": "",
